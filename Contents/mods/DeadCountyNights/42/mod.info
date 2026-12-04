@@ -1,0 +1,13 @@
+name=Dead County Nights
+id=DeadCountyNights
+description=Dead County Nights: a shader pack for Project Viewpoint with dark nights set by the moon, the clouds and the mains power, and natural days. Choose it in Viewpoint's settings, Graphics, Modern.
+author=Okarim
+modversion=1.0.0
+versionMin=42.22
+poster=poster.png
+icon=icon.png
+require=\ZombieBuddy,\Viewpoint
+loadModAfter=Viewpoint
+ZBVersionMin=2.3.0
+javaJarFile=media/java/client/DeadCountyNights.jar
+javaPkgName=deadcountynights

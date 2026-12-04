@@ -1,0 +1,165 @@
+#version 330
+// Copyright (C) 2026 Okarim
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Dead County Nights - values for the whole frame, computed once per frame (a 1x1 final pass with history, like the
+// sharpness in Viewpoint's vivid pack) rather than in every pixel: indoors / underground / the floor at the player from the
+// floor plan, and the night background for the lamp mask. Original code, GPL v3.
+// Smoothed over time (~0.5 s): the whole picture does not jump when the character steps through a door, into shade, under
+// a canopy or a shelter, and oc_grade is spared loops of a dozen samples with sorting in every pixel (matters on integrated graphics).
+// Output (rgba16f, 2x1): texel 0: r = night background (light strength), g = indoors 0..1, b = underground 0..1,
+// a = floor at the player; texel 1: r = slow memory of Viewpoint's exposure (log10, ~6 s) for "Steady eyes" in oc_grade,
+// g = the player stands in a building (floor plan at the feet, 0..1, ~0.5 s; the moon glow of oc_grade's step 7g),
+// b = lit part of the player's room (0..1, ~0.5 s: entering or leaving a lit room is a fade, not a step).
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uColor;
+uniform sampler2D uDepth;
+uniform sampler2D uAlbedo;
+uniform sampler2D uOcFramePrevious;
+uniform vec4 uCamera;
+uniform usampler2DArray uFloorPlan;
+uniform vec3 uPlanCorner;
+uniform vec3 uSceneOrigin;
+uniform mat4 uPlainViewProjection;
+uniform float uEyeSky, uSunStrength, uNight;
+uniform float uFrameSeconds, uPreviousValid;
+uniform float uExposure;         // Viewpoint's exposure this frame (with the correction from the frame average)
+uniform vec4 uOcPlayer;          // player's feet in the scene (w = 1 when set by this mod's Java part, else 0)
+uniform float uOcRoomLight;      // lit part of the player's room in the game's light (this mod's Java part; -1 outdoors, 0 without it)
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+float linearDepth(float z) {
+    float n = uCamera.x, f = uCamera.y, ndc = z * 2.0 - 1.0;
+    return 2.0 * n * f / (f + n - ndc * (f - n));
+}
+
+#include "lib/oc_plan.glsl"
+
+void main() {
+    // texel 1: Viewpoint's eye corrects exposure within ~1 s towards the frame average (measured: outdoors at night
+    // +-0.25 EV, inside a building +-1 EV), so the same wall brightens when you look at the floor and darkens when you look
+    // at a window or the sky (a room by day x1.28 / x0.90). This keeps a ~6 s memory of that exposure; oc_grade evens out
+    // the difference.
+    if (gl_FragCoord.x > 1.0) {
+        float lgE = log(max(uExposure, 1e-6)) / log(10.0);
+        vec4 was1 = texelFetch(uOcFramePrevious, ivec2(1, 0), 0);
+        bool ok1 = uPreviousValid > 0.5 && was1.a > 0.5 && uExposure > 0.0;
+        float k1 = ok1 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 6.0) : 1.0;
+        float kRoom = uPreviousValid > 0.5 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.5) : 1.0;
+        // the player in a building, from the floor plan at the feet (this mod's Java part), not from points of the frame:
+        // the frame's "indoors" (texel 0) follows the camera, and in a doorway it dropped as the player turned to the
+        // street. Five points 0.4 apart round the feet, on the floor of the feet and the one 0.1 above them (on the top
+        // steps of a staircase the floor at the player switches to the upper one, whose square over the stairwell may hold
+        // no room), a point indoors on either counts. Smoothed like "indoors": crossing a threshold moved it 0.2 / 0.6 / 0.2
+        // in steps of one frame. Without the Java part the frame's "indoors".
+        float inBld = texelFetch(uOcFramePrevious, ivec2(0), 0).g;
+        if (uOcPlayer.w > 0.5) {
+            float pzF = (uOcPlayer.y + uSceneOrigin.y) / LEVEL_H;
+            int lv0 = int(floor(pzF)), lv1 = int(floor(pzF + 0.1));
+            float sIn = 0.0, sN = 0.0;
+            for (int i = 0; i < 5; i++) {
+                vec3 q = uOcPlayer.xyz + (i == 1 ? vec3(0.4, 0.0, 0.0) : i == 2 ? vec3(-0.4, 0.0, 0.0)
+                                        : i == 3 ? vec3(0.0, 0.0, 0.4) : i == 4 ? vec3(0.0, 0.0, -0.4) : vec3(0.0));
+                ivec2 sq = ivec2(floor(-(uSceneOrigin.x + q.x)), floor(-(uSceneOrigin.z + q.z)));
+                float pq = max(planIndoorLv(sq, lv0), planIndoorLv(sq, lv1));
+                if (pq < 0.0) continue;
+                sIn += pq; sN += 1.0;
+            }
+            if (sN > 0.0) inBld = sIn / sN;
+        }
+        // (the last hundredth is taken in one step: in rgba16f a step of the smoothing near 1 at a high frame rate is below
+        //  the format's precision, and the value stopped at ~0.97 instead of 1)
+        float inS = clamp(mix(was1.g, inBld, kRoom), 0.0, 1.0);
+        if (abs(inBld - inS) < 0.01) inS = inBld;
+        fragColor = vec4(mix(was1.r, lgE, k1), inS, mix(was1.b, max(uOcRoomLight, 0.0), kRoom), uExposure > 0.0 ? 1.0 : 0.0);
+        return;
+    }
+    gInv = inverse(uPlainViewProjection);
+    float day = clamp(uSunStrength, 0.0, 1.0) * (1.0 - uNight);
+    float inside, under = 0.0;
+    int lvHere = 0;               // lowest floor at the player (the floor they stand on)
+    {
+        float nIn = 0.0, nKnown = 0.0, nUnder = 0.0;
+        lvHere = 99;
+        for (int y = 0; y < 3; y++)
+            for (int x = 0; x < 4; x++) {
+                vec2 uv = vec2(0.35 + 0.1 * float(x), 0.22 + 0.16 * float(y));
+                float zz = texture(uDepth, uv).r;
+                if (zz >= 1.0 || linearDepth(zz) > 10.0) continue;
+                vec3 p = scenePosIn(uv, zz);
+                float pi = planIndoor(p);
+                if (pi < 0.0) continue;
+                nKnown += 1.0; nIn += pi;
+                // underground: the point is below zero on both sides of the boundary (a cellar ceiling lies at zero and does not count)
+                if (planLevel(p, 0.3) < 0) nUnder += 1.0;
+                lvHere = min(lvHere, planLevel(p, 0.3));
+            }
+        float old = (uEyeSky > 0.0 ? smoothstep(0.95, 0.55, uEyeSky) : 0.0) * (1.0 - smoothstep(0.15, 0.4, viewOpenness()));
+        // an eye under open sky (uEyeSky = 1) is always outdoors: next to a house wall the samples hit the building's squares
+        float eyeRoof = uEyeSky > 0.0 ? smoothstep(0.98, 0.85, uEyeSky) : 1.0;
+        inside = nKnown >= 3.0 ? smoothstep(0.3, 0.7, nIn / nKnown) * eyeRoof : old;
+        under = nKnown >= 3.0 ? smoothstep(0.2, 0.5, nUnder / nKnown) : 0.0;
+        if (nKnown < 3.0) lvHere = 0;
+        // with this mod's Java part the character's floor is certain (feet at the game's floor height, without
+        // terrain sculpting). Viewpoint's terrain sculpting lowers a river bank or a valley below level 0 and the points
+        // near the player came out "underground": by a river at sunset the underground step (7a2 in oc_grade.frag) darkened the
+        // picture 2.4x.
+        if (uOcPlayer.w > 0.5) {
+            float pzF = (uOcPlayer.y + uSceneOrigin.y) / LEVEL_H;
+            lvHere = int(floor(pzF + 0.1));
+            if (pzF > -0.5) under = 0.0;
+        } else {
+            // without this mod's Java part (fallback): the camera height decides, as in oc_air (ground mist). Floor-plan
+            // points at the player are lowered by the terrain sculpting too, so on a river bank or in a valley the plan
+            // alone reported "underground" and darkened the picture like a cellar. Underground only while the camera
+            // itself is below height -1 (scene units); otherwise under = 0 and the floor at the player is at least 0.
+            // With the Java part the branch above runs and the result is unchanged.
+            vec4 eW = gInv * vec4(0.0, 0.0, -1.0, 1.0);
+            if (eW.y / eW.w + uSceneOrigin.y >= -1.0) {
+                under = 0.0;
+                lvHere = max(lvHere, 0);
+            }
+        }
+        inside = max(inside, under);
+    }
+
+    // night background for the lamp mask: the lower quartile of light strength from 16 points of the frame
+    // At night the background counts only points on surfaces (near geometry), without the sky and the far world: at night
+    // the sky "lights" almost nothing, so with sky in the frame the background dropped ~70 times compared with a frame
+    // looking down (bare asphalt) and the lamp mask switched with the camera pitch - street-lamp light flickered and shrank
+    // when looking below the horizon or straight down. By day as before (all points), so the daytime picture does not
+    // change; it switches once at dusk and once at dawn.
+    // (one array and one sort: a second array in every pixel dropped the game from 100 to 17 fps)
+    bool skipSky = day < 0.5;
+    float amb[16];
+    int nUse = 0;
+    for (int i = 0; i < 16; i++) {
+        vec2 q = vec2(0.125 + 0.25 * float(i % 4), 0.125 + 0.25 * float(i / 4));
+        vec3 ac = texture(uColor, q).rgb, aa = texture(uAlbedo, q).rgb;
+        bool use = !skipSky || texture(uDepth, q).r < 1.0;
+        amb[i] = use ? dot(ac / max(aa, vec3(0.27)), LUMA) : 1e3;
+        if (use) nUse++;
+    }
+    for (int i = 0; i < 16; i++)
+        for (int j = 0; j < 15 - i; j++)
+            if (amb[j] > amb[j + 1]) { float tmp = amb[j]; amb[j] = amb[j + 1]; amb[j + 1] = tmp; }
+    // reading the lower quartile with a loop over constant indices: amb[qs] with a variable index pushed the array out of
+    // registers into memory and the whole sort ran ~6 times slower (100 -> 17 fps)
+    int qs = nUse >= 8 ? 3 : nUse / 4;
+    float a0 = 0.0, a1 = 0.0;
+    for (int k = 0; k < 16; k++) { if (k == qs) a0 = amb[k]; if (k == qs + 1) a1 = amb[k]; }
+    float ambient = nUse >= 2 ? max(0.5 * (a0 + a1), 0.02) : 0.02;
+
+    // smoothing over time: the background on a log scale (it changes by orders of magnitude), indoors and underground
+    // directly; the floor without smoothing. First frame, camera cut or jump - no history.
+    vec4 was = texelFetch(uOcFramePrevious, ivec2(0), 0);
+    bool ok = uPreviousValid > 0.5 && was.r > 0.0;
+    float k = ok ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.25) : 1.0;
+    float ambS = exp(mix(log(max(was.r, 1e-4)), log(ambient), k));
+    // indoors and underground slower than the background: the character walks through a door in about half a second
+    float kIn = ok ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.5) : 1.0;
+    fragColor = vec4(ambS, mix(was.g, inside, kIn), mix(was.b, under, kIn), float(lvHere));
+}

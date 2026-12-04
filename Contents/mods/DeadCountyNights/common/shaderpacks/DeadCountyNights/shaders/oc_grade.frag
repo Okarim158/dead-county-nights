@@ -1,0 +1,2248 @@
+#version 330
+// Copyright (C) 2026 Okarim
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Dead County Nights - picture colour (final pass, after Viewpoint's tone mapping). Original code, GPL v3.
+// Values here are already practically screen values (measured in game: 0.05 -> 0.09, 0.25 -> 0.32, 0.5 -> 0.5 on
+// screen), so the brightness thresholds below are on the screen scale, and a multiplier k darkens the picture directly by k.
+// Idea: grim, but in colour. Darker midtones and a little contrast; cool, slightly muted shadows,
+// warm and saturated lit surfaces (brightness-dependent saturation + "vibrance", so grey things do not
+// stay grey); some of the grey-white veil is taken off in the distance; rain and storm cool and darken; night
+// is blue only in the dark parts, lamps keep their colour.
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uColor;
+uniform vec2 uResolution;
+uniform float uTime, uNight, uSunStrength, uRainStrength, uWet;
+uniform float uTWActive, uTWStorm, uTWRain, uTWHaze, uTWSnow;
+uniform float uTWCloud;          // True Weathers cloud cover (Viewpoint's sky lags behind it)
+uniform vec4 uTWProfile;        // True Weathers 2.0 weather rating: saturation, contrast, warmth, strength
+uniform float uMist;              // Viewpoint's mist: fog, rain, snow, dawn (0..1)
+uniform vec4 uOcWeather;          // storm, blizzard, front, flash (this mod's Java part, see ocFogHaze below)
+uniform float uTWFlash;          // True Weathers lightning flash (0..~1.5, fades within a fraction of a second)
+uniform float uSnowStrength;
+uniform float uAdapted;          // brightness Viewpoint's eye has adapted to (cd/m2)
+uniform float uExposure;         // Viewpoint's exposure this frame (with the correction from the frame average; Steady eyes)
+uniform float uCameraTrauma;   // Viewpoint's camera shake (hits, blasts): for now the only signal of a "strong moment"
+uniform float uEyeSky;           // Viewpoint's eye under the sky: 1 outdoors, ~0.8 under a canopy, ~0.5 deep inside a building
+uniform float uOvercast, uTWApproach;   // cloud cover of Viewpoint's sky; approaching TW front (not used in this pass)
+uniform mat4 uPlainViewProjection;  // camera projection (view direction of a sky pixel)
+uniform mat4 uViewProjection;       // the same projection with this frame's TAA jitter - the depth was drawn with it
+uniform vec3 uSkySun;               // the disc lighting the scene: the sun, and from 6 deg below the horizon the moon
+uniform vec3 uSunTrue;              // the sun itself, day and night (all twilight here goes by this one: uSkySun jumps to the moon)
+uniform mat3 uStarFrame;            // rotation of Viewpoint's star sky (the Milky Way turns with it)
+
+uniform sampler2D uDepth;
+uniform sampler2D uAlbedo;       // surface colour without light (to recognise lamp light)
+uniform sampler2D uFarDepth;     // Viewpoint's far world (trees and houses beyond the range of the normal depth)
+uniform vec2 uFarRange;          // its near and far plane; x = 0 when it was not drawn this frame
+uniform vec4 uCamera;            // x = near, y = far clip plane of the camera
+uniform usampler2DArray uFloorPlan;   // Viewpoint's floor plan: for every square round the player, whether it is indoors
+uniform vec3 uPlanCorner;        // corner of the held part of the plan (squares, floor)
+uniform vec3 uSceneOrigin;       // position of the scene in the world (squares, height)
+// fire near characters (a lit torch): xyz in Viewpoint's scene (hand height), w = light range;
+// set by this mod's Java part (OvercastWind), without it uOcFireCount = 0
+uniform vec4 uOcFires[4];
+uniform int uOcFireCount;
+// player's feet in Viewpoint's scene (w = 1 when set): a moonless night measures a small sight radius from the
+// character, not from the camera (in isometric view the camera is far away); set by this mod's Java part (OvercastWind),
+// without it measured from the camera
+uniform vec4 uOcPlayer;
+uniform float uOcGridPower;      // 1 while mains power reaches the player's square (this mod's Java part; 0 without it)
+uniform vec4 uOcCity;            // the city's glow on the night sky: xy = direction (scene x, z), z = half width on the horizon, radians, w = strength 0..1 (Java part; 0 without it)
+uniform float uOcFlashlight;     // 1 while the player has a flashlight on (this mod's Java part; 0 without it)
+// Viewpoint's frame generation (this mod's Java part; 0 without it): x = 1 while it runs (the eye noise of 7b is left out,
+// raindrops are drawn by the Java part), y = 1 when the Java part draws the vignette and grain after Viewpoint's copy of the
+// picture without the HUD (frame generation moves everything in that copy with the world, so screen effects drawn here slid
+// across the screen in the generated frames)
+uniform vec2 uOcFrameGen;
+// scene state from Viewpoint, independent of the frame (unlike the eye uAdapted, which adapts to what the camera looks
+// at, with a delay): sky light in the light grid, moon brightness (phase) and its direction
+uniform vec3 uSkyLevel;
+uniform float uMoonLight;
+uniform vec3 uSkyMoon;
+uniform sampler2D uOcSky;        // ocSkyPass (1/4 of the screen): r = Milky Way glow, g = density of its faint stars,
+                                 // b = clear sky x weight, a = weight (see oc_sky.frag)
+uniform sampler2D uOcFrame;      // ocFrame pass (2x1): texel 0 r = night background, g = indoors, b = underground, a = floor at the player;
+                                 // texel 1 r = memory of Viewpoint's exposure (Steady eyes), b = lit part of the player's room
+
+// distance to the far world in the pixel or -1 (sky / not drawn). Until the pack is reloaded the texture can be
+// unbound and return garbage, hence the range zf > 0.5.
+float farDist(vec2 uv) {
+    if (uFarRange.x <= 0.0) return -1.0;
+    float zf = texture(uFarDepth, uv).r;
+    if (zf >= 1.0 || zf < 0.5) return -1.0;
+    float n = uFarRange.x, f = uFarRange.y, ndc = zf * 2.0 - 1.0;
+    return 2.0 * n * f / (f + n - ndc * (f - n));
+}
+
+// sky right next to the edge of a tree, roof or wire (up to ~3 px): no glow or star sparkle is added there,
+// because gaps between leaves and silhouette edges shone like white outlines
+float skyEdge(vec2 uv) {
+    vec2 px = 1.0 / uResolution;
+    float e = 0.0;
+    for (int ring = 1; ring <= 2; ring++)
+        for (int i = 0; i < 8; i++) {
+            float a = float(i) * 0.785398 + float(ring) * 0.39;
+            vec2 q = uv + vec2(cos(a), sin(a)) * px * 1.6 * float(ring);
+            if (texture(uDepth, q).r < 1.0 || farDist(q) > 0.0) e += 1.0;
+        }
+    return e / 16.0;               // fraction of the neighbourhood taken by geometry: a wire ~0.1, a gap between leaves ~0.8
+}
+
+// depth from the buffer (0..1) to distance from the camera - the plain inverse of the perspective projection
+float linearDepth(float z) {
+    float n = uCamera.x, f = uCamera.y, ndc = z * 2.0 - 1.0;
+    return 2.0 * n * f / (f + n - ndc * (f - n));
+}
+
+// Sky or world in the pixel - soft and free of TAA jitter. This pass (final) gets the picture already smoothed over time
+// (Viewpoint's TAA), but the depth and the far world from the current frame, drawn with a camera shifted by a fraction of
+// a pixel (jitter, different every frame). A "sky / tree" boundary taken straight from depth therefore jumped every frame
+// along the edges of tree crowns and gaps between leaves, and sky and ground are graded differently here - distant trees
+// flickered. Here: a read at the position moved back by the jitter and a sky mask interpolated from 4 neighbouring
+// texels (smooth, not 0/1).
+vec2 gJitter;                    // this frame's jitter offset in uv (computed once per pixel in main)
+float skyTexel(ivec2 t, ivec2 size, out float d) {   // 1 = sky; d = world distance in this texel
+    t = clamp(t, ivec2(0), size - 1);
+    float zz = texelFetch(uDepth, t, 0).r;
+    d = -1.0;
+    if (zz < 1.0) { d = linearDepth(zz); return 0.0; }
+    if (uFarRange.x <= 0.0) return 1.0;
+    float zf = texture(uFarDepth, (vec2(t) + 0.5) / vec2(size)).r;
+    if (zf >= 1.0 || zf < 0.5) return 1.0;
+    float n = uFarRange.x, f = uFarRange.y;
+    d = 2.0 * n * f / (f + n - (zf * 2.0 - 1.0) * (f - n));
+    return 0.0;
+}
+// fraction of sky at a point (bilinear interpolation of the mask); dSum/wSum collect the world distance from those texels
+float skyMask(vec2 uv, inout float dSum, inout float wSum) {
+    ivec2 size = textureSize(uDepth, 0);
+    vec2 p = uv * vec2(size) - 0.5, f = fract(p);
+    ivec2 i = ivec2(floor(p));
+    float s = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y), d;
+        float sk = skyTexel(i + o, size, d);
+        s += w * sk;
+        if (sk < 0.5) { dSum += w * d; wSum += w; }
+    }
+    return s;
+}
+
+#include "lib/oc_plan.glsl"
+#include "lib/oc_look.glsl"
+
+// Weather the pack once got from True Weathers only, now from the game and Viewpoint; True Weathers, when it runs, still
+// adds its own (the larger of the two counts). uOcWeather (this mod's Java part, 0 without it): x storm, y blizzard,
+// z approaching front, w Viewpoint's lightning flash. uMist is the larger of the game's fog and the mist Viewpoint adds
+// for rain (0.1 + 0.55 rain), snow (0.4 snow) and a calm dawn or dusk (up to 0.4): only fog above those is haze here.
+float ocFogHaze() {
+    float other = max(uRainStrength > 0.0 ? 0.1 + 0.55 * uRainStrength : 0.0, 0.4 * uSnowStrength);
+    return smoothstep(0.3, 0.8, uMist) * smoothstep(0.0, 0.1, uMist - other);
+}
+float ocHaze() { return clamp(max(uTWActive * uTWHaze, ocFogHaze()), 0.0, 1.0); }
+float ocStorm() { return clamp(max(uTWActive * uTWStorm, uOcWeather.x), 0.0, 1.0); }
+
+// Thick fog (step 1b2): how far the game's fog reaches, as Viewpoint draws it - uSceneFog.y is the far end of its fog,
+// lerp(sight reach, 40 m, fog) for the game's fog: 40 at "dense fog", about 200 at True Weathers' "fog" (game fog 0.85),
+// about 450 in a thunderstorm (its light fog and rain) and 1000 or more in clear weather or ordinary rain. Rain and snow
+// shorten it too, and True Weathers' haze and Viewpoint's mist both rise in a storm, so neither of those tells real fog:
+// falling rain or snow turns this off. 1 = thick fog, 0 = none (also without the uniform).
+uniform vec2 uSceneFog;
+float ocThickFog(float rain) {
+    float fall = max(rain, max(uSnowStrength, uTWActive * uTWSnow));
+    float end = uSceneFog.y;
+    return end > 1.0 ? (1.0 - smoothstep(220.0, 320.0, end)) * (1.0 - smoothstep(0.05, 0.3, fall)) : 0.0;
+}
+// Viewpoint's filmic curve (the default; another curve picked in Viewpoint gets a fog of about the same brightness), to
+// bring a light computed from the scene's uniforms to the screen scale this pass works on
+#include "lib/tone_filmic.glsl"
+
+
+#ifndef OPTION_OC_MOOD
+#define OPTION_OC_MOOD 0.6
+#endif
+#ifndef OPTION_OC_COLOUR
+#define OPTION_OC_COLOUR 1.15
+#endif
+#ifndef OPTION_OC_WARMTH
+#define OPTION_OC_WARMTH 0.5
+#endif
+#ifndef OPTION_OC_DEHAZE
+#define OPTION_OC_DEHAZE 0.5
+#endif
+#ifndef OPTION_OC_SKY_BLEND
+#define OPTION_OC_SKY_BLEND 1.0
+#endif
+#ifndef OPTION_OC_NIGHT_REACH
+#define OPTION_OC_NIGHT_REACH 0.6
+#endif
+#ifndef OPTION_OC_STARS
+#define OPTION_OC_STARS 1.0
+#endif
+#ifndef OPTION_OC_NIGHT_EYE
+#define OPTION_OC_NIGHT_EYE 0.7
+#endif
+#ifndef OPTION_OC_NIGHT
+#define OPTION_OC_NIGHT 0.3
+#endif
+#ifndef OPTION_OC_DARKNESS
+#define OPTION_OC_DARKNESS 0.6
+#endif
+#ifndef OPTION_OC_DARK_SIGHT
+#define OPTION_OC_DARK_SIGHT 0.5
+#endif
+#ifndef OPTION_OC_DARK_FLOOR
+#define OPTION_OC_DARK_FLOOR 0.08
+#endif
+#ifndef OPTION_OC_INDOOR_DARK
+#define OPTION_OC_INDOOR_DARK 0.4
+#endif
+#ifndef OPTION_OC_BRIGHTNESS
+#define OPTION_OC_BRIGHTNESS 1.0
+#endif
+#ifndef OPTION_OC_SHADOW_DETAIL
+#define OPTION_OC_SHADOW_DETAIL 1.0
+#endif
+#ifndef OPTION_OC_STEADY_EYE
+#define OPTION_OC_STEADY_EYE 1.0
+#endif
+#ifndef OPTION_OC_VIGNETTE
+#define OPTION_OC_VIGNETTE 0.2
+#endif
+#ifndef OPTION_OC_GRAIN
+#define OPTION_OC_GRAIN 0.02
+#endif
+#ifndef OPTION_OC_LIGHTNING
+#define OPTION_OC_LIGHTNING 1.0
+#endif
+#ifndef OPTION_OC_LENS_DROPS
+#define OPTION_OC_LENS_DROPS 0.3
+#endif
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+
+// screen noise: an integer hash of the pixel and the frame number. A sine hash at coordinates in the thousands of
+// pixels lost precision and drew moving diagonal lines (like on a CRT).
+float pixelNoise(ivec2 p, int frame, int salt) {
+    uint h = uint(p.x) * 1597334677u ^ uint(p.y) * 3812015801u ^ uint(frame) * 2798796415u ^ uint(salt) * 2246822519u;
+    h ^= h >> 16u; h *= 0x7feb352du; h ^= h >> 15u; h *= 0x846ca68bu; h ^= h >> 16u;
+    return float(h) / 4294967295.0;
+}
+
+vec3 viewRay(vec2 uv) {
+    mat4 inv = inverse(uPlainViewProjection);
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 a = inv * vec4(ndc, -1.0, 1.0), b = inv * vec4(ndc, 1.0, 1.0);
+    return normalize(b.xyz / b.w - a.xyz / a.w);
+}
+
+// >>> OC_STARS (generated: python3 tools/bright_stars.py; do not edit by hand)
+// Dead County Nights - the 512 brightest stars (down to V = 3.98). Generated by tools/bright_stars.py.
+// Source: Yale Bright Star Catalogue, 5th Revised Ed. (Hoffleit & Warren 1991), public domain.
+// Cells: 16 declination bands x 32 right ascension cells; star: RA16|Dec16, (V*100+200)|(B-V*100+50)<<11.
+const int OC_STAR_BANDS = 16, OC_STAR_RAS = 32;
+const uint OC_STAR[1024] = uint[](
+    0x0f959dd7u, 0x00060a47u, 0x0fcab09du, 0x00046a4du, 0x12210494u, 0x000381e0u, 0x166a2866u, 0x0006a20cu,
+    0x1bbc4c39u, 0x0004d242u, 0x18bd521au, 0x0004d253u, 0x1cd96259u, 0x00019170u, 0x1c646d1cu, 0x00015214u,
+    0x1dac869cu, 0x0000f1d5u, 0x196985c6u, 0x00011a4bu, 0x1f22883au, 0x000101f9u, 0x1a3e8b12u, 0x00054232u,
+    0x1e52a35du, 0x000191e9u, 0x1dd4b351u, 0x00061188u, 0x184ed570u, 0x00017a54u, 0x11efe760u, 0x0004b240u,
+    0x2e99115fu, 0x000110f6u, 0x286f151du, 0x000271e6u, 0x23d427dcu, 0x00051a49u, 0x27262d3bu, 0x00046a17u,
+    0x27203b50u, 0x00042240u, 0x27e84891u, 0x00023a0fu, 0x2b5d5956u, 0x00059182u, 0x21f059e9u, 0x00051a41u,
+    0x29c05f1fu, 0x00014248u, 0x2bb2630au, 0x000221a9u, 0x2ee2658du, 0x00066a01u, 0x2c2361f3u, 0x0000fa20u,
+    0x275f6201u, 0x00010255u, 0x23746860u, 0x000271f5u, 0x28c56db4u, 0x0006621cu, 0x2719680bu, 0x00056239u,
+    0x2c756f9fu, 0x00028a46u, 0x246b724eu, 0x0000e1dcu, 0x2845705cu, 0x00014a14u, 0x2c4c742du, 0x00048a42u,
+    0x2c2076dcu, 0x00056a4fu, 0x265f7bb2u, 0x00017201u, 0x21197d71u, 0x00021234u, 0x264284bbu, 0x0000d14du,
+    0x2ec5858au, 0x0006896bu, 0x264284bbu, 0x0000c175u, 0x2c7282b1u, 0x0000d9e0u, 0x2a1883ccu, 0x0006022fu,
+    0x2b1c887cu, 0x0000d945u, 0x2a239603u, 0x0000d905u, 0x297a9c5fu, 0x0003c8c7u, 0x297a9c60u, 0x0004514du,
+    0x23979ce4u, 0x00025207u, 0x25c9a9ceu, 0x000279e5u, 0x256dad69u, 0x00050a49u, 0x2c08b384u, 0x00067a40u,
+    0x2fd1b9d9u, 0x00012a16u, 0x29b2baddu, 0x00014232u, 0x23f3bd77u, 0x00054a32u, 0x21e0d6e2u, 0x0003f22cu,
+    0x2f4fd9e5u, 0x0000f18au, 0x21d8dd53u, 0x0002121eu, 0x2cdddf14u, 0x00057a35u, 0x2a4cedf5u, 0x0005e9e6u,
+    0x3ef001acu, 0x0004ca4cu, 0x3d8e0bc0u, 0x00045a13u, 0x316d0c28u, 0x00015250u, 0x369a149du, 0x00043a3au,
+    0x3a351039u, 0x0004aa53u, 0x36bd1845u, 0x0001322cu, 0x31b730b6u, 0x0001420fu, 0x375f3dbdu, 0x00021a49u,
+    0x350e4442u, 0x00020880u, 0x380448e1u, 0x000551edu, 0x3cad5707u, 0x0000e17au, 0x34a654c3u, 0x00010223u,
+    0x32315d48u, 0x0001b18cu, 0x34bc5c7fu, 0x00010232u, 0x3da75c8eu, 0x0003ca48u, 0x3e845d84u, 0x0001924fu,
+    0x31c363eeu, 0x000101c2u, 0x3d0460bdu, 0x0005523fu, 0x32646a1cu, 0x0001522au, 0x39b772fbu, 0x000461d5u,
+    0x3b69714cu, 0x00028248u, 0x32807911u, 0x00011a4du, 0x3a5e8761u, 0x000189a1u, 0x37dc817cu, 0x000131ccu,
+    0x3af686b4u, 0x0001ba4au, 0x388f84fcu, 0x0000fa4fu, 0x35858212u, 0x00011a54u, 0x33f591c2u, 0x0000e1aeu,
+    0x3cbf948au, 0x0000e1c7u, 0x3c9a9ccau, 0x0000f1aeu, 0x3e7f98c8u, 0x0001022bu, 0x35e7a22fu, 0x0004721du,
+    0x3aafa21fu, 0x00016a4bu, 0x305eb517u, 0x00069201u, 0x3106b9d5u, 0x000621e5u, 0x3910bafeu, 0x000109efu,
+    0x3e9fc4ccu, 0x00010a27u, 0x38c2c12eu, 0x00015236u, 0x3cbddc03u, 0x0004b1ffu, 0x3d36ec21u, 0x00012976u,
+    0x3d52f241u, 0x0006919au, 0x3704f34cu, 0x0001d225u, 0x3fa6f72du, 0x0004c24eu, 0x43d504acu, 0x0004f9b7u,
+    0x41e004a9u, 0x00021a52u, 0x42640fb6u, 0x00067a1du, 0x46ad1fb1u, 0x0002020cu, 0x4fee2dd9u, 0x0001322cu,
+    0x43d92d28u, 0x0005024au, 0x4f9e2ef1u, 0x00063a54u, 0x4f8a3c62u, 0x000131d0u, 0x4d213e65u, 0x00053200u,
+    0x4d8d3ae2u, 0x0005224bu, 0x431b3fd9u, 0x00052254u, 0x429146b7u, 0x00013a05u, 0x4b3d4db7u, 0x0006a1d6u,
+    0x426a4fddu, 0x00064a0du, 0x471b55f8u, 0x0000c1a9u, 0x4a0052b6u, 0x0006fa31u, 0x464b53f3u, 0x0004d23du,
+    0x4dc85c76u, 0x00048255u, 0x423a616cu, 0x0006c1a5u, 0x46726575u, 0x0002b230u, 0x44186d49u, 0x0001ba49u,
+    0x4bc98e54u, 0x0001b1dbu, 0x4c469685u, 0x0004b996u, 0x4397937du, 0x000109f8u, 0x44b69378u, 0x0000e21du,
+    0x441f9507u, 0x0000ea47u, 0x40479519u, 0x0000f24bu, 0x47f49030u, 0x00053a4cu, 0x440b9ba5u, 0x0000f9afu,
+    0x42a79fbdu, 0x0000e1d4u, 0x441e9fdau, 0x0000f201u, 0x4573a63fu, 0x0000f1deu, 0x4630a3cdu, 0x0000e20au,
+    0x4071a408u, 0x00010219u, 0x4c6da3e0u, 0x0006622cu, 0x4964aab0u, 0x0000e21du, 0x4f3ab396u, 0x000529adu,
+    0x49e3b3e3u, 0x0000f1fcu, 0x4281b77eu, 0x0002da15u, 0x49eeb3f8u, 0x0000ea2du, 0x43c0b45fu, 0x0005da32u,
+    0x4b3bbb4fu, 0x0000e16bu, 0x42d9bbf8u, 0x0002d183u, 0x487dbce3u, 0x0000e1b9u, 0x4af5bacdu, 0x0000e1d5u,
+    0x46eebdcbu, 0x000329f7u, 0x4b51be32u, 0x00053a09u, 0x4f19c44cu, 0x00017981u, 0x4bb7c322u, 0x000671ffu,
+    0x463cceeau, 0x00014255u, 0x4adce996u, 0x000131f5u, 0x4223efdfu, 0x0004ca55u, 0x56c62225u, 0x0003324bu,
+    0x548830fdu, 0x0004a246u, 0x553e439cu, 0x0000f9f6u, 0x507243eeu, 0x00045249u, 0x56cb4a6cu, 0x0000e95eu,
+    0x5a764c29u, 0x0003b180u, 0x56534ef3u, 0x000151bdu, 0x5e1a4b34u, 0x000151f6u, 0x58454af9u, 0x0006fa23u,
+    0x59ec4d4du, 0x00010a49u, 0x5d9b49a0u, 0x0006fa4bu, 0x51c448dcu, 0x0000da54u, 0x5d6f56adu, 0x0002e9e1u,
+    0x5ca4536eu, 0x00057216u, 0x56d25274u, 0x00022254u, 0x50cd5d15u, 0x00010238u, 0x52b17b33u, 0x0004822au,
+    0x5eb9861du, 0x000459d1u, 0x5fd481cdu, 0x0005b9f4u, 0x5f0b8e08u, 0x000471f4u, 0x5a0d9677u, 0x0005120fu,
+    0x5c0ba0b9u, 0x0006e211u, 0x57fca695u, 0x0005e22eu, 0x55a6a6dfu, 0x00010a36u, 0x5a68afe5u, 0x00074928u,
+    0x5fd3aabau, 0x000131b0u, 0x5adcaa76u, 0x0000f9e9u, 0x5b9aae6fu, 0x0001f9e9u, 0x5673aa1du, 0x0000f24cu,
+    0x502ca90fu, 0x00017253u, 0x57deb10cu, 0x0000c9e2u, 0x5c72b93fu, 0x0000e20fu, 0x5594c3bcu, 0x0005e1d6u,
+    0x5bd8c4f9u, 0x0004d1e1u, 0x54bbc108u, 0x0004b1f3u, 0x5a99c9d3u, 0x0000e192u, 0x5581cb22u, 0x0001d1ccu,
+    0x599dc81eu, 0x00013a05u, 0x58a5cbe7u, 0x00054a14u, 0x55dff4eau, 0x0001d93cu, 0x666b07c0u, 0x0004c194u,
+    0x69551280u, 0x0003d226u, 0x610e2378u, 0x0006a239u, 0x6cc92a51u, 0x000689efu, 0x602f364eu, 0x00062207u,
+    0x68f337a2u, 0x00013a13u, 0x6ba83174u, 0x0004fa4bu, 0x66a73b27u, 0x000239cau, 0x62793a5bu, 0x000421e4u,
+    0x6aeb3daeu, 0x0001e22bu, 0x60123d3du, 0x00030a30u, 0x6bd93f5cu, 0x00029a3bu, 0x624e3e75u, 0x0004aa45u,
+    0x66764409u, 0x0000d98eu, 0x649d4685u, 0x0004e253u, 0x68394807u, 0x00019036u, 0x6e6e6c8du, 0x0004ba31u,
+    0x680e6f4eu, 0x00063245u, 0x68f8737du, 0x000579ffu, 0x6afb78c6u, 0x0005122cu, 0x670d82cfu, 0x000139cbu,
+    0x6882854fu, 0x000169efu, 0x692f9e61u, 0x000209dbu, 0x6af7a651u, 0x0004ba4fu, 0x63d5aba2u, 0x000159ceu,
+    0x629aabe0u, 0x00017254u, 0x69a2b72eu, 0x0001c1bbu, 0x6a19bc04u, 0x0002622au, 0x620cc272u, 0x00024a4au,
+    0x6219cc67u, 0x0002a9e9u, 0x61fbca43u, 0x00054227u, 0x6114cb80u, 0x0004ba41u, 0x669ece85u, 0x00024251u,
+    0x6afad912u, 0x000409fcu, 0x6e28d88bu, 0x0004822du, 0x684de721u, 0x00029238u, 0x6020e4beu, 0x0004b23eu,
+    0x6910e85du, 0x000279e7u, 0x697ff462u, 0x0001ba0fu, 0x61e3f703u, 0x00056236u, 0x6369f96bu, 0x00050255u,
+    0x73730374u, 0x0005622cu, 0x71840c32u, 0x00053221u, 0x745c0ef0u, 0x0004e230u, 0x714d13d1u, 0x0005223du,
+    0x7bc318c6u, 0x000601f8u, 0x73581f5du, 0x00050a4du, 0x721d27b0u, 0x0004722au, 0x728c25dbu, 0x0004523du,
+    0x745537ebu, 0x000178d4u, 0x78c436bbu, 0x0001f9dfu, 0x7b3b3120u, 0x0000ea51u, 0x7e4a3bc5u, 0x0000f972u,
+    0x7d3c3c94u, 0x0000e995u, 0x723f3dd3u, 0x00010996u, 0x7f933b06u, 0x0000e1a7u, 0x77983ba2u, 0x0000d1ddu,
+    0x7c9739afu, 0x00010a18u, 0x76443877u, 0x00013a30u, 0x7c4d3c39u, 0x0000d245u, 0x771342a4u, 0x0005b256u,
+    0x726a5200u, 0x0004c251u, 0x7a7159e5u, 0x0001824eu, 0x73af64e7u, 0x0006118eu, 0x7e5f6716u, 0x0005b24fu,
+    0x7df08768u, 0x0002b235u, 0x7df08768u, 0x00037238u, 0x7f0d838au, 0x0001a24du, 0x70208f25u, 0x0000d92au,
+    0x7f2790d6u, 0x0001ea19u, 0x77f39cfdu, 0x0002c24cu, 0x72a7a306u, 0x000139cdu, 0x7abead38u, 0x000681dau,
+    0x7953adedu, 0x0004920cu, 0x7b1fa8d2u, 0x00017229u, 0x70f8b146u, 0x0001a1c8u, 0x7219bfd4u, 0x0004aa16u,
+    0x7be0c3cau, 0x0004820eu, 0x7446c642u, 0x0005ba49u, 0x790ecbc7u, 0x00014a20u, 0x7ed4d758u, 0x00015a0bu,
+    0x727eddcfu, 0x00019241u, 0x7813e59cu, 0x000429ebu, 0x7f8bebb2u, 0x0004a1f0u, 0x7e06ee84u, 0x00016a48u,
+    0x7538f405u, 0x0006b23eu, 0x849a1d08u, 0x0001da23u, 0x85d02068u, 0x0006b1c5u, 0x8cd72469u, 0x00045a30u,
+    0x8dd724d5u, 0x00014a3eu, 0x88842b3au, 0x0001aa4fu, 0x89e63387u, 0x0002fa07u, 0x87f833c5u, 0x00010a39u,
+    0x83783450u, 0x0001023cu, 0x8a883f24u, 0x000758fau, 0x890739cdu, 0x0000e16cu, 0x8e203b95u, 0x0001022au,
+    0x8bca4f7eu, 0x000149eau, 0x876e51a7u, 0x0002e0eeu, 0x88745f2eu, 0x0004b1ffu, 0x89215da6u, 0x0003b21au,
+    0x8d105845u, 0x00063228u, 0x8e116751u, 0x00031a28u, 0x834a628eu, 0x0001624cu, 0x8d3c7080u, 0x00012249u,
+    0x82827e59u, 0x00034a31u, 0x8ef97996u, 0x0002da52u, 0x8f968b0eu, 0x000481e3u, 0x84d489e3u, 0x0006821au,
+    0x82b19d8eu, 0x00018a3cu, 0x8923a7dfu, 0x000539d1u, 0x8efca630u, 0x00026244u, 0x8efda630u, 0x00026244u,
+    0x865ea909u, 0x00020a3bu, 0x8d55b4ebu, 0x00052a08u, 0x82d2b02au, 0x00019a46u, 0x867ebd10u, 0x000531ddu,
+    0x83d9bdd9u, 0x0001b23fu, 0x8d9ac14fu, 0x0001f23du, 0x842bc01du, 0x0001a255u, 0x846ecf33u, 0x00029218u,
+    0x8c9cd3b2u, 0x00024115u, 0x8f18d2e4u, 0x000651d8u, 0x891cd480u, 0x0004423bu, 0x816ed3ffu, 0x00045a4eu,
+    0x8e0be7dbu, 0x000659b7u, 0x8776e2d0u, 0x00033a50u, 0x88d0ec7bu, 0x0001d229u, 0x8f67f20au, 0x00014a1cu,
+    0x84abf863u, 0x00047239u, 0x9598025au, 0x0000d9e3u, 0x9d971461u, 0x0001f9d0u, 0x95d31044u, 0x00049a32u,
+    0x96922fc3u, 0x0002221cu, 0x91c32acau, 0x00013223u, 0x9b472fc1u, 0x0004ba29u, 0x96392e2fu, 0x0004aa35u,
+    0x98f22ebeu, 0x0004a240u, 0x96b32fbfu, 0x00048a48u, 0x977a310du, 0x0006611du, 0x9e113c07u, 0x0000f9f4u,
+    0x975246b4u, 0x00019189u, 0x9257480du, 0x0002ea18u, 0x9f434e3fu, 0x0002a229u, 0x97864de2u, 0x0001ea2eu,
+    0x9d414b66u, 0x00040a43u, 0x99d15d47u, 0x0004f252u, 0x91056c28u, 0x0001394fu, 0x9c386e38u, 0x000529cdu,
+    0x97d76bf8u, 0x00017a28u, 0x9c376e38u, 0x00037244u, 0x9d3077d7u, 0x0001f1c8u, 0x95f177ddu, 0x00018a16u,
+    0x94b97e0eu, 0x0001d99eu, 0x9a2a9463u, 0x000361d4u, 0x9b48981eu, 0x000568c4u, 0x95eea836u, 0x0001c237u,
+    0x9b3dae90u, 0x00026a3fu, 0x9646aa09u, 0x00031249u, 0x9e90b00au, 0x000481ddu, 0x9477b7f0u, 0x00061224u,
+    0x91dcbb8bu, 0x00020998u, 0x9ef5c437u, 0x00054248u, 0x93b7cba1u, 0x000199f3u, 0x9bb8d51du, 0x00067a23u,
+    0x9a5bd317u, 0x0005fa46u, 0x94c1dc02u, 0x0002f233u, 0x96a1dc61u, 0x00016241u, 0x959ff62eu, 0x000171c1u,
+    0xa95f017eu, 0x00013996u, 0xabe306feu, 0x0005920fu, 0xa15e169cu, 0x00052990u, 0xaa11141au, 0x00031a1du,
+    0xa6c51e38u, 0x00014233u, 0xa24b27fau, 0x00013a3au, 0xadeb27e1u, 0x0001ba47u, 0xad5829a0u, 0x0001f1e5u,
+    0xa2482871u, 0x000149e7u, 0xa23528bdu, 0x00014a33u, 0xa2a72826u, 0x00015a4bu, 0xaf2b34ccu, 0x000659d5u,
+    0xa8af3a02u, 0x0001296du, 0xa0044415u, 0x0006b1e8u, 0xa3bd47cfu, 0x0005f1f2u, 0xa00242a5u, 0x00069210u,
+    0xa7884f3eu, 0x0004ca43u, 0xa7db52b9u, 0x0004b13au, 0xad5a50d1u, 0x0001a98eu, 0xad5a50d1u, 0x0001b1e8u,
+    0xa2b25291u, 0x00047a2du, 0xa1cf6827u, 0x000411f2u, 0xa14d6da2u, 0x00028a20u, 0xa4fc6961u, 0x0005624cu,
+    0xaf11789eu, 0x0005f224u, 0xa6819d55u, 0x000499d6u, 0xab319afeu, 0x0005a22eu, 0xa5fea62bu, 0x000181a7u,
+    0xaf61a2c2u, 0x00048a23u, 0xa964a4f2u, 0x00027238u, 0xa565a799u, 0x00019248u, 0xa4ddaa94u, 0x0001e190u,
+    0xacf2b202u, 0x000399e1u, 0xabfbb563u, 0x00018a50u, 0xa353b801u, 0x0001d202u, 0xae59badeu, 0x00053213u,
+    0xa76cbd98u, 0x0003ea1eu, 0xa998bf9au, 0x0004823au, 0xa8e7c157u, 0x00017a47u, 0xae7dca7bu, 0x00016a0cu,
+    0xaf72c8e7u, 0x00019221u, 0xa7c3d021u, 0x000519fcu, 0xaafde24du, 0x0004aa08u, 0xa40bebeau, 0x0002f240u,
+    0xa7f0f601u, 0x0006c9bau, 0xaafbf250u, 0x000441eeu, 0xa2fdf38eu, 0x00047a24u, 0xa183f2f0u, 0x0004ea53u,
+    0xb2a80c66u, 0x00068196u, 0xb6c10a17u, 0x0001fa4bu, 0xbc331607u, 0x0005d9aau, 0xb1c21708u, 0x000201f4u,
+    0xba3f2174u, 0x0001699cu, 0xb73d20ecu, 0x0006ba1bu, 0xbfcb21b0u, 0x0004a244u, 0xb8e72a49u, 0x000101e9u,
+    0xbc8e2809u, 0x0002e241u, 0xbe5335afu, 0x000341f3u, 0xbaa4367eu, 0x00010205u, 0xba6b35c6u, 0x0005623fu,
+    0xbfec3febu, 0x0001a986u, 0xb4ec3ff3u, 0x000151ceu, 0xb7ad3e7du, 0x00051a55u, 0xb04c4962u, 0x0001e230u,
+    0xb0e963beu, 0x00066a01u, 0xb457635au, 0x0001c246u, 0xbb6c601du, 0x0002f255u, 0xbb056ea3u, 0x000689f9u,
+    0xbd086db5u, 0x0001aa21u, 0xbf49770du, 0x000521f5u, 0xb0a97425u, 0x0004d247u, 0xb67f89f6u, 0x000131eau,
+    0xb67b9b09u, 0x000229f7u, 0xb971a059u, 0x00049a26u, 0xb75ab24bu, 0x00047229u, 0xb459b802u, 0x00061204u,
+    0xb4fabf55u, 0x0005ca4au, 0xb728c691u, 0x000190cbu, 0xb1e5d4adu, 0x0004c24du, 0xb940d949u, 0x0003b1a4u,
+    0xb050dd8cu, 0x0004c9beu, 0xba8cdf7fu, 0x0001a252u, 0xbe79e0e0u, 0x0006ba3cu, 0xb61be2a1u, 0x0002ca3cu,
+    0xbc32f5adu, 0x00014a32u, 0xcca60693u, 0x0000f236u, 0xc528116cu, 0x0005922du, 0xcf7e1e59u, 0x0006d240u,
+    0xcb091efbu, 0x0003e253u, 0xc6e92453u, 0x0003117bu, 0xcc1820dau, 0x0003c1edu, 0xc3f627a2u, 0x000129f5u,
+    0xc16b384du, 0x000410d0u, 0xcd343feau, 0x0004b23cu, 0xc4535fdcu, 0x00022a02u, 0xc97e65d7u, 0x00030205u,
+    0xc31060a5u, 0x00019230u, 0xcc5d7ee7u, 0x000191bcu, 0xc3f37d85u, 0x0005423bu, 0xcf96899bu, 0x00018179u,
+    0xce1d8eecu, 0x0001a1abu, 0xce1c8eecu, 0x0001fa53u, 0xc622931eu, 0x0000f982u, 0xc1ddae2du, 0x00011a4du,
+    0xc93abf66u, 0x000651a7u, 0xca62babeu, 0x0004a1dfu, 0xc16ebc59u, 0x00010244u, 0xcbe6cdb5u, 0x00049241u,
+    0xc991cff3u, 0x00020243u, 0xc02fd2aau, 0x000179e7u, 0xc279d7c2u, 0x00059243u, 0xc065dcb3u, 0x0001d945u,
+    0xc783f03bu, 0x00019a41u, 0xc212fc03u, 0x0004ba46u, 0xd0680734u, 0x000539a7u, 0xd41f01a2u, 0x0002a1abu,
+    0xd6590a15u, 0x000119bfu, 0xd5aa0f42u, 0x0001f9d4u, 0xd23908bbu, 0x00035a20u, 0xda8d1456u, 0x00011a1au,
+    0xd65a5ab7u, 0x00043218u, 0xd9af659bu, 0x00029a37u, 0xd3f66911u, 0x00027a44u, 0xd7d275ffu, 0x0004e97bu,
+    0xd02f75a9u, 0x000181b5u, 0xd11c82beu, 0x0001d213u, 0xdb8e961du, 0x00016a35u, 0xd3dca46fu, 0x00053211u,
+    0xd77caeefu, 0x000469dau, 0xdd75b6e5u, 0x00013205u, 0xd11ab867u, 0x0001d228u, 0xd0e2bed9u, 0x0005423fu,
+    0xd7f2dd63u, 0x0004721fu, 0xd902e34eu, 0x000241bcu, 0xd2c6ec99u, 0x00067a17u, 0xd314efdau, 0x0003723fu,
+    0xde26f380u, 0x0004da28u, 0xe6ff15f2u, 0x00018a56u, 0xe29a7aebu, 0x0006a248u, 0xe34085f4u, 0x00012a4bu,
+    0xe9769e59u, 0x00062998u, 0xe629a3afu, 0x0001b9f9u, 0xe770c3beu, 0x00031a2du, 0xe03acce6u, 0x0004b1fbu,
+    0xe3efd33bu, 0x00045a47u, 0xe45ae518u, 0x0000e20bu, 0xee68fc54u, 0x0004ca09u, 0xfef31afdu, 0x00037192u
+);
+const uint OC_STAR_CELL[257] = uint[](
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00010001u, 0x00020001u, 0x00020002u, 0x00020002u, 0x00020002u, 0x00020002u,
+    0x00030002u, 0x00030003u, 0x00030003u, 0x00040004u, 0x00040004u, 0x00060005u, 0x00070006u, 0x00080008u,
+    0x000a0008u, 0x000c000cu, 0x000d000cu, 0x000e000du, 0x000e000eu, 0x000f000eu, 0x0010000fu, 0x00100010u,
+    0x00100010u, 0x00120010u, 0x00130012u, 0x00140014u, 0x00150015u, 0x00160016u, 0x001d0019u, 0x00250021u,
+    0x002c0027u, 0x002e002du, 0x00310031u, 0x00340033u, 0x00370037u, 0x00380037u, 0x003b003bu, 0x003c003cu,
+    0x003d003cu, 0x0041003fu, 0x00420042u, 0x00430042u, 0x00450044u, 0x00480046u, 0x004e004cu, 0x0051004fu,
+    0x00570052u, 0x00590057u, 0x005d005bu, 0x005e005du, 0x00620060u, 0x00620062u, 0x00630063u, 0x00670064u,
+    0x00690067u, 0x006a006au, 0x006b006bu, 0x006e006eu, 0x00730072u, 0x00780075u, 0x007b0079u, 0x007c007cu,
+    0x007c007cu, 0x0083007du, 0x008a0086u, 0x0090008bu, 0x00980096u, 0x00990099u, 0x00990099u, 0x009b009bu,
+    0x009b009bu, 0x009b009bu, 0x009c009bu, 0x009d009cu, 0x009f009du, 0x00aa00a7u, 0x00ab00abu, 0x00ab00abu,
+    0x00ae00acu, 0x00b000afu, 0x00b300b0u, 0x00ba00b9u, 0x00be00bbu, 0x00c200c2u, 0x00c200c2u, 0x00c300c2u,
+    0x00c400c3u, 0x00c500c4u, 0x00c600c5u, 0x00ca00c7u, 0x00d200d0u, 0x00d300d3u, 0x00d300d3u, 0x00d600d5u,
+    0x00d900d7u, 0x00d900d9u, 0x00db00dau, 0x00de00ddu, 0x00e000dfu, 0x00e400e4u, 0x00e800e6u, 0x00eb00e9u,
+    0x00ed00ecu, 0x00f000efu, 0x00f400f2u, 0x00f700f4u, 0x010000ffu, 0x01010100u, 0x01040102u, 0x01040104u,
+    0x01070104u, 0x01090108u, 0x010b010au, 0x010f010eu, 0x01120110u, 0x01140113u, 0x01160115u, 0x01190118u,
+    0x01190119u, 0x01190119u, 0x011d011au, 0x0121011eu, 0x01240124u, 0x01260125u, 0x012b0129u, 0x012c012bu,
+    0x012e012eu, 0x01300130u, 0x01340131u, 0x01370135u, 0x013b0139u, 0x0140013cu, 0x01420140u, 0x01440143u,
+    0x01460145u, 0x01480146u, 0x01480148u, 0x014f014eu, 0x01510150u, 0x01550155u, 0x01560156u, 0x015c015au,
+    0x015d015du, 0x015e015du, 0x015f015fu, 0x01640162u, 0x01660165u, 0x01690167u, 0x016b016bu, 0x016c016bu,
+    0x016e016cu, 0x0170016eu, 0x01730171u, 0x01780177u, 0x017c0179u, 0x0181017du, 0x01810181u, 0x01840184u,
+    0x01850185u, 0x01850185u, 0x018b0187u, 0x018e018cu, 0x01930192u, 0x01960195u, 0x01970196u, 0x019c0198u,
+    0x019c019cu, 0x01a0019eu, 0x01a301a0u, 0x01a801a5u, 0x01ab01abu, 0x01ac01acu, 0x01af01acu, 0x01b301b1u,
+    0x01b301b3u, 0x01b401b4u, 0x01b601b5u, 0x01b701b6u, 0x01ba01b9u, 0x01bb01bau, 0x01c001beu, 0x01c101c0u,
+    0x01c201c1u, 0x01c301c2u, 0x01c801c5u, 0x01c801c8u, 0x01ca01cau, 0x01ca01cau, 0x01cd01cbu, 0x01cd01cdu,
+    0x01cf01cfu, 0x01d301d2u, 0x01d301d3u, 0x01d401d4u, 0x01d701d7u, 0x01db01d9u, 0x01dc01dcu, 0x01dd01dcu,
+    0x01e001deu, 0x01e401e3u, 0x01e401e4u, 0x01e401e4u, 0x01e401e4u, 0x01e401e4u, 0x01e601e5u, 0x01e901e7u,
+    0x01ea01e9u, 0x01eb01eau, 0x01ec01ebu, 0x01ee01edu, 0x01f001f0u, 0x01f001f0u, 0x01f201f1u, 0x01f501f4u,
+    0x01f501f5u, 0x01f601f5u, 0x01f601f6u, 0x01f601f6u, 0x01f601f6u, 0x01f601f6u, 0x01f601f6u, 0x01f601f6u,
+    0x01f801f7u, 0x01f801f8u, 0x01fa01f9u, 0x01fa01fau, 0x01fb01fau, 0x01fd01fcu, 0x01fe01fdu, 0x01fe01feu,
+    0x01ff01ffu, 0x01ff01ffu, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u,
+    0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u, 0x02000200u,
+    0x02000200u
+);
+// <<< OC_STARS
+
+int ocStarCellStart(int ci) {
+    uint w = OC_STAR_CELL[ci >> 1];
+    return int((ci & 1) == 0 ? (w & 0xffffu) : (w >> 16u));
+}
+
+vec3 starColour(float bv) {
+    return bv < 0.6 ? mix(vec3(0.72, 0.82, 1.0), vec3(1.0, 0.97, 0.92), clamp((bv + 0.3) / 0.9, 0.0, 1.0))
+                    : mix(vec3(1.0, 0.97, 0.92), vec3(1.0, 0.78, 0.58), clamp((bv - 0.6) / 1.0, 0.0, 1.0));
+}
+
+// the brightest stars from the catalogue (Yale BSC), drawn after Viewpoint's temporal smoothing, so they do not fade when
+// the camera moves. e = direction in the equatorial frame, pix = pixel angle. We search only the pixel's cell and its
+// neighbours (near the poles the whole band).
+vec3 brightStars(vec3 e, float pix) {
+    float dec = asin(clamp(e.z, -1.0, 1.0));
+    float ra = atan(e.y, e.x);
+    if (ra < 0.0) ra += 6.2831853;
+    int band = clamp(int((degrees(dec) + 90.0) / 180.0 * float(OC_STAR_BANDS)), 0, OC_STAR_BANDS - 1);
+    int rc = int(ra / 6.2831853 * float(OC_STAR_RAS)) % OC_STAR_RAS;
+    float sigma = max(0.75 * pix, 1e-5);
+    vec3 sum = vec3(0.0);
+    for (int db = -1; db <= 1; db++) {
+        int b = band + db;
+        if (b < 0 || b >= OC_STAR_BANDS) continue;
+        bool polar = b == 0 || b == OC_STAR_BANDS - 1;
+        int n = polar ? OC_STAR_RAS : 3;
+        for (int k = 0; k < n; k++) {
+            int r = polar ? k : (rc + k - 1 + OC_STAR_RAS) % OC_STAR_RAS;
+            int ci = b * OC_STAR_RAS + r;
+            int s0 = ocStarCellStart(ci), s1 = ocStarCellStart(ci + 1);
+            for (int i = s0; i < s1; i++) {
+                uint w0 = OC_STAR[2 * i], w1 = OC_STAR[2 * i + 1];
+                float sra = float(w0 & 0xffffu) / 65536.0 * 6.2831853;
+                float sdec = radians(float(w0 >> 16u) / 65535.0 * 180.0 - 90.0);
+                vec3 dir = vec3(cos(sdec) * cos(sra), cos(sdec) * sin(sra), sin(sdec));
+                float d = length(dir - e) / sigma;
+                if (d > 6.0) continue;
+                float vmag = (float(w1 & 2047u) - 200.0) / 100.0;
+                float bv = (float(w1 >> 11u) - 50.0) / 100.0;
+                float bright = min(0.896 * pow(10.0, -0.4 * vmag), 3.0);     // Vega (V = 0) ~0.9
+                float halo = vmag < 1.5 ? 0.05 * exp(-0.5 * d * d / 9.0) : 0.0;  // the brightest with a faint halo
+                sum += starColour(bv) * bright * (exp(-0.5 * d * d) + halo);
+            }
+        }
+    }
+    return sum;
+}
+
+
+// a random number 0..1 from a cell of a 3D grid (the band's faint stars)
+float cellNoise(ivec3 c, int salt) {
+    uvec3 v = uvec3(c + 1048576) * uvec3(1597334677u, 3812015801u, 2798796415u);
+    uint h = v.x ^ v.y ^ v.z ^ uint(salt) * 2246822519u;
+    h ^= h >> 16u; h *= 0x7feb352du; h ^= h >> 15u; h *= 0x846ca68bu; h ^= h >> 16u;
+    return float(h) / 4294967295.0;
+}
+
+// the Milky Way is not seen as a smooth cloud: to the naked eye it is a glow with grains of countless faint stars.
+// pix = angle of one pixel; cells ~2.5 px, in some of them a faint star a little wider than a pixel (otherwise the stars
+// twinkled when the camera moved, because they hit the middle of a pixel one moment and fell between pixels the next).
+// dens (oc_sky) = how many: more in the bright star clouds, none in the dark lanes. Brightness like real stars: many
+// faint ones, few bright (every grain the same brightness read as an even noise over the band).
+float starDust(vec3 e, float dens, float pix) {
+    float scale = 1.0 / (2.5 * max(pix, 1e-4));
+    vec3 o = e * scale;
+    ivec3 id = ivec3(floor(o));
+    if (cellNoise(id, 0) > 0.4 * dens) return 0.0;
+    vec3 at = vec3(id) + 0.25 + 0.5 * vec3(cellNoise(id, 1), cellNoise(id, 2), cellNoise(id, 3));
+    float d = length(o - at) / 0.26;                                  // ~0.65 px: sharp points, not fluff
+    return (0.05 + 0.95 * pow(cellNoise(id, 4), 6.0)) * exp(-0.5 * d * d);   // mostly at the edge of seeing: a texture
+}
+
+// how bright the band reaches the screen (step 10): the star grain and the smooth glow, on the screen scale
+#ifndef MW_GRAIN_SCREEN
+#define MW_GRAIN_SCREEN 0.3
+#endif
+#ifndef MW_GLOW_SCREEN
+#define MW_GLOW_SCREEN 0.2
+#endif
+// how the glow over the horizon reaches the screen (step 10b): the trace of airglow and the city at full strength (warm,
+// sodium lamps on haze), both at the horizon
+#define OC_AIRGLOW vec3(0.0105, 0.0115, 0.013)
+#define OC_CITY_GLOW vec3(0.2312, 0.1527, 0.0866)
+// the sky's floor at dusk and dawn (step 10c): where it ends (true sun's height), its brightness on the screen, its colours
+#define OC_TWILIGHT_END -0.30
+#define OC_TWILIGHT_SCREEN 0.17
+#define OC_TWILIGHT_BLUE vec3(0.72, 1.0, 1.5)
+#define OC_TWILIGHT_WARM vec3(1.35, 1.0, 0.7)
+// one colour for the whole band: to the dark-adapted eye the Milky Way is a faint, slightly warm grey (the golden core and
+// blue arms of photographs are long exposures; with blue-white arms a lit cloud under the band read as a blue stain)
+const vec3 MW_TINT = vec3(1.0, 0.93, 0.82);
+
+
+void main() {
+    gInv = inverse(uPlainViewProjection);
+    vec4 src = texture(uColor, vUv);
+    vec3 c = max(src.rgb, 0.0);
+
+    float rain = clamp(max(uRainStrength, uTWActive * max(uTWRain, uTWStorm)), 0.0, 1.0);
+    float storm = ocStorm();
+    float day = clamp(uSunStrength, 0.0, 1.0) * (1.0 - uNight);
+    // sky light (moonless night ~0.12, with the moon ~0.22, day ~1) - 0 when Viewpoint does not provide it
+    float skyL = dot(max(uSkyLevel, vec3(0.0)), LUMA);
+    // the moon actually in the sky: lit share of its disc (from Viewpoint's sun and moon directions, the ones its sky draws
+    // the disc with) x its height above the horizon x clouds; -1 when Viewpoint does not provide the directions. Waxing and
+    // waning moons count alike. Not uMoonLight or the sky light: both carry the game's own moon phase, which often runs a
+    // step off the sky's (a last quarter the game takes for a waning gibbous lit the night like a full moon), and the sky
+    // light does not know whether the moon is up at all.
+    float moonGeo = -1.0;
+    if (dot(uSkyMoon, uSkyMoon) > 0.25 && dot(uSunTrue, uSunTrue) > 0.25)
+        moonGeo = (0.5 - 0.5 * dot(normalize(uSkyMoon), normalize(uSunTrue))) * smoothstep(-0.03, 0.12, uSkyMoon.y)
+                * (1.0 - 0.8 * clamp(uOvercast, 0.0, 1.0));
+    // "strong moment" (eye noise and grain only then): for now Viewpoint's camera shake; the character's fear and panic
+    // would need the game state passed to the shader (a Java part, not done yet)
+    float stress = clamp(uCameraTrauma * 2.0, 0.0, 1.0);
+
+    // 1. taking off the white veil in the distance: a bright, grey component is subtracted in proportion to distance
+    // this frame's jitter: the screen centre in the projection without and with jitter (no correction when Viewpoint does
+    // not provide the projection)
+    {
+        vec4 q = uViewProjection * (gInv * vec4(0.0, 0.0, 0.5, 1.0));
+        gJitter = abs(q.w) > 1e-6 ? 0.5 * q.xy / q.w : vec2(0.0);
+        if (any(greaterThan(abs(gJitter) * vec2(textureSize(uDepth, 0)), vec2(2.0)))) gJitter = vec2(0.0);
+    }
+    float z = texture(uDepth, vUv + gJitter).r;
+    // skyK: fraction of sky (0 = world, 1 = sky) from the mean of 5 points ~0.6 texel round the pixel; fractional at
+    // the edges of tree crowns, so sky and world blend instead of switching. dist: world distance in the neighbourhood (a
+    // tree edge has the tree's distance, not the sky's)
+    float skyK, dist;
+    {
+        vec2 u0 = vUv + gJitter, dt = 0.6 / vec2(textureSize(uDepth, 0));
+        float dS = 0.0, wS = 0.0;
+        skyK = (2.0 * skyMask(u0, dS, wS) + skyMask(u0 + vec2(dt.x, 0.0), dS, wS) + skyMask(u0 - vec2(dt.x, 0.0), dS, wS)
+              + skyMask(u0 + vec2(0.0, dt.y), dS, wS) + skyMask(u0 - vec2(0.0, dt.y), dS, wS)) / 6.0;
+        dist = wS > 1e-4 ? dS / wS : 1e5;
+    }
+    // distance from the character's eyes (feet from this mod's Java part + 1.6 m), not from the camera: a camera behind the
+    // back drops and moves closer when pitched, so night steps measured from the camera brightened the same places when
+    // looking up (+15% at new moon). In first person it is almost the same. Without the Java part and for the far world
+    // (no near depth) - from the camera.
+    float distEye = (uOcPlayer.w > 0.5 && z < 1.0) ? length(scenePos(vUv, z) - uOcPlayer.xyz - vec3(0.0, 1.6, 0.0)) : dist;
+    bool isSky = skyK > 0.5;                                     // small steps without a soft transition
+    // 0. the sky of a low sun without bands. Viewpoint's picture reaches this pass in 8 bits, and the glow round a low sun
+    //    fades over hundreds of pixels, so each channel steps by one level every 3-20 px. The steps below steepen that
+    //    sky (mood, colour, warmth, the game's contrast) and the pink cut in 7d reads the ratio of blue to green, which
+    //    jumps with every blue step: the one-level steps came out as bands and thin dark streaks round the setting sun in
+    //    every look (full test on 2 December 2026, 19:00, clear: fine detail of the sky 0.94 against Viewpoint's 0.46).
+    //    Here, before any step, a sky pixel takes the mean of itself and 8 points of sky round it (a spiral up to 16 px,
+    //    turned by the pixel's noise), each counted only within a few levels of the pixel: a one-level step is smoothed
+    //    into the gradient it came from, a cloud's edge, the sun's disc, a roof or a star is not. Measured on one frame
+    //    (every other pixel smoothed, 19:00, four directions, every look): the detail between 5 and 31 px 30-40 % lower
+    //    (blue halved, now at Viewpoint's own level), the mean colour of the sky within 0.02 of a level. Fully with the
+    //    true sun from 7 deg below the horizon to 17 deg above it, none below 12 deg below or above 27 deg: the noon sky
+    //    and the night sky with its stars are not touched (at 6:00 the sun is 17 deg below the horizon, a night sky).
+    if (skyK > 0.99 && dot(uSunTrue, uSunTrue) > 0.25) {
+        float debW = smoothstep(-0.2, -0.12, uSunTrue.y) * (1.0 - smoothstep(0.3, 0.45, uSunTrue.y));
+        if (debW > 0.001) {
+            vec3 c0 = c, acc = c;
+            float wsum = 1.0, rot = 6.2831853 * pixelNoise(ivec2(gl_FragCoord.xy), 0, 31);
+            for (int i = 0; i < 8; i++) {
+                float a = rot + 2.3999632 * float(i);
+                vec2 q = vUv + vec2(cos(a), sin(a)) * (16.0 * sqrt((float(i) + 0.5) / 8.0)) / uResolution;
+                vec3 s = max(texture(uColor, q).rgb, 0.0);
+                float d = max(max(abs(s.r - c0.r), abs(s.g - c0.g)), abs(s.b - c0.b)) * 255.0;
+                float w = (texture(uDepth, q + gJitter).r >= 1.0 && farDist(q + gJitter) < 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(2.5, 6.0, d));
+                acc += s * w; wsum += w;
+            }
+            c = mix(c0, acc / wsum, debW);
+            src.rgb = c;
+        }
+    }
+    // lamp light in the pixel: picture colour divided by surface colour = colour of the lighting; lamps shine warm,
+    // Viewpoint's night is blue. Places lit by a lamp do not darken at night (Viewpoint's eye judges a lit room
+    // as dark as a room without power, so eye adaptation alone cannot tell them apart).
+    // eye in a building: under a roof (uEyeSky) and without a view of the outdoors - a gazebo or shelter with a view out is outdoors
+    // Where the player stands: squares under near geometry at the centre of the frame (the character and what is right
+    // next to it) according to the floor plan; without a plan (far from the player, an old Viewpoint version) - the old
+    // estimate from the sky above the eye and the view of the outdoors.
+    // Large halls (school, warehouse, library) are indoors too; a gazebo without walls is outdoors. A floor below zero = underground.
+    // indoors / underground / floor at the player and the night background are computed once per frame by the ocFrame pass
+    // (oc_frame.frag) - earlier every pixel did it itself (12 floor-plan samples, 16 background samples with sorting), and
+    // the values there are smoothed over time, so the whole picture does not jump when the character steps into shade or
+    // under a canopy
+    vec4 frameV = texelFetch(uOcFrame, ivec2(0), 0);
+    float inside = frameV.g, under = frameV.b;
+    int lvHere = int(floor(frameV.a + 0.5));
+    // this pixel: in a building or outdoors - when the player is inside, the outdoors behind windows and doors stays
+    // outdoors. House fronts are outdoors from any side (the point is moved towards the camera, onto the outdoor square).
+    // What is seen through a door or a window from outside used to be graded as outdoors until the player crossed the
+    // threshold, and the whole room then changed at once: at night the same room is the same room from either side of
+    // the door, so at night the pixel decides, not where the player stands. By day from outside as before (the steps for
+    // interiors by day lift dark corners for someone standing in the room).
+    // Below ground the same at any time of day: a cellar seen down the stairs from the surface is a cellar (the steps
+    // for rooms above ground lifted its black into a lit grey, which went out half way down the stairs).
+    float pixIn = inside;
+    float underP = under;
+    // (the night as step 9 sees it: a clear night's uNight is only ~0.64, and half-light has none of it yet)
+    float seenIn = max(smoothstep(0.1, 0.7, uNight), 1.0 - smoothstep(0.08, 0.25, day));
+    // A point the floor plan does not hold is outdoors at night (not below ground): Viewpoint's far world (no near depth),
+    // anything beyond the plan's reach and the open air above the outdoors - a tree crown over a house's roof line has no
+    // square at its height. pixIn used to keep the player's own "indoors" for such a point, so from a room the trees, roofs
+    // and the far world seen through a window or a door counted as part of the room: a lit room's floor (0.6 of
+    // Viewpoint's picture, step 7g) showed them grey and far as with night vision, while the street nearer by stayed night.
+    // By day and below ground as before; the sky keeps it (its steps do not look at pixIn). Only in a building with power
+    // (mains power at the player, this mod's Java part, or a room lit by a generator) or with the flashlight on: a dark
+    // house without power keeps its look as it was, the outdoors behind its windows included, while the flashlight is
+    // off. With the flashlight on, the tree crowns above the roof line seen through a dark house's window stayed part of
+    // the room, so the flashlight's rule for the lit pane (below the lamp mask) never reached them: they came out orange
+    // and lit as by day while the same trees seen from outside stayed black (the player's note, 3 December 2026).
+    float powerK = max(clamp(uOcGridPower, 0.0, 1.0), smoothstep(0.15, 0.3, texelFetch(uOcFrame, ivec2(1, 0), 0).b));
+    float unknownOut = seenIn * (1.0 - under) * max(powerK, step(0.5, uOcFlashlight));
+    float unknownPix = (z >= 1.0 || dist >= 80.0) ? 1.0 : 0.0;   // the plan does not hold this point (see the moon glow in 7g)
+    // soft mask: centre and 4 neighbours ~10 px away - no sharp seam at a room's edge (tiles by a bathroom, a cupboard corner)
+    if (z < 1.0 && dist < 80.0) {
+        vec2 o = 10.0 / uResolution;
+        float sIn = 0.0, sBelow = 0.0, sN = 0.0, unkC = 0.0;
+        vec4 eyeM = gInv * vec4(0.0, 0.0, -1.0, 1.0);
+        for (int i = 0; i < 5; i++) {
+            vec2 uv = vUv + (i == 1 ? vec2(o.x, 0.0) : i == 2 ? vec2(-o.x, 0.0) : i == 3 ? vec2(0.0, o.y) : i == 4 ? vec2(0.0, -o.y) : vec2(0.0));
+            float zz = texture(uDepth, uv).r;
+            if (zz >= 1.0) continue;
+            vec3 pS = scenePosIn(uv, zz);
+            float pp = planIndoorSeen(pS, eyeM.y / eyeM.w);
+            // (only the centre decides that: an unknown neighbour of a wall by a window would make a seam on the wall)
+            if (pp < 0.0) { if (i == 0) unkC = 1.0; continue; }
+            float wgt = i == 0 ? 2.0 : 1.0;
+            sIn += pp * wgt; sN += wgt;
+            // (a room of the plan, not just a low point: terrain sculpting lowers river banks and valleys below level 0)
+            if (pp > 0.5 && planLevel(pS, 0.3) < 0) sBelow += wgt;
+        }
+        if (sN > 0.0) {
+            float below = sBelow / sN;
+            underP = max(under, below);
+            pixIn = max(max(inside, seenIn) * max(sIn / sN, under), below);
+        }
+        pixIn = mix(pixIn, 0.0, unkC * unknownOut);
+        unknownPix = unkC;
+    }
+    // (beyond 80 m the plan is not asked either: it holds 64 squares round the player)
+    if (z >= 1.0 || dist >= 80.0) pixIn = mix(pixIn, 0.0, unknownOut * (1.0 - skyK));
+
+    // dusk (sun just below the horizon): Viewpoint's sky lights surfaces in rainbow colours - pink from the horizon,
+    // green and blue from above; a white shirt got stripes. Half of the colour of the lighting itself is removed
+    // (the surface colour stays: light = picture / surface colour)
+    float twi = smoothstep(0.08, -0.03, uSunTrue.y) * (1.0 - smoothstep(0.5, 0.9, uNight));
+    if (twi > 0.0 && skyK < 0.999) {
+        vec3 al = max(texture(uAlbedo, vUv).rgb, vec3(0.04));
+        vec3 ill = c / al;
+        float li = dot(ill, LUMA);
+        c *= mix(vec3(1.0), vec3(li) / max(ill, vec3(1e-4)), 0.5 * twi * (1.0 - skyK));
+    }
+    // Lamp and flashlight light - per pixel, from what really lights it: picture brightness divided
+    // by surface colour (Viewpoint's eye judges a lit room as dark as a room without power, so eye
+    // adaptation alone cannot tell them apart). Mean of a 3 x 3 neighbourhood (no grain at the threshold) and a wide, soft
+    // threshold: transitions follow the light, not the frame. Earlier a judgement of the whole frame from near walls decided -
+    // next to a lamp the stairs in a dark corner were visible while next to the stairs it was dark, and moving a flashlight
+    // switched the colours of the whole picture.
+    // In a building the light colour does not decide (a navy carpet looked like blue moonlight).
+    float lampLit = 0.0;
+    float outFromIn = 0.0;            // the outdoors seen from a building at night (see the lamp mask)
+    float lightRatio = 0.0;           // light in the pixel against the night background (for the flashlight beam in 7g)
+    float moonPatch = 0.0;            // moonlight through a window on the floor of a dark room (see the lamp mask)
+    // fire (torch, campfire): light clearly warm and strong at night - see 7g
+    float fireLit = 0.0;
+    // how much of the pixel our thick fog has replaced beyond its visual range (step 1b2); the steps that grey and damp the
+    // far world by distance count such a pixel as far, so fog over the land 20 m away and fog over the sky get one grey
+    float fogCover = 0.0;
+    // how much of a room seen from outdoors, or of a point the floor plan does not hold, our thick fog has replaced (step
+    // 1b2): there the lamp colour of step 4 works only on what the fog leaves
+    float fogRoom = 0.0;
+    // r/b of the light on a ring round the pixel (lighting with the 0.25 and the 0.04 albedo floor) - see below;
+    // no ring (sky round the pixel): no limit
+    float ringRb = 1e3, ringRbW = 1e3;
+    // light on that ring against the night background (for the edge of the flashlight beam in 7g; 0 without a ring)
+    float ringRatio = 0.0;
+    // night background: from the sky light (of the scene), not from points of the frame - a background from the frame changed
+    // with the camera pitch and the warmth of a street lamp's pool faded when looking up (r/b 1.8 -> 1.0); without uSkyLevel as before
+    float ambient = skyL > 0.0 ? max(0.11 + 0.75 * skyL, 0.02) : max(frameV.r, 0.02);   // ~ background from the frame when looking straight ahead
+    if (skyK < 0.999) {
+        vec2 pxl = 1.0 / uResolution;
+        vec3 sc3 = vec3(0.0), al3 = vec3(0.0);
+        for (int yy = -1; yy <= 1; yy++)
+            for (int xx = -1; xx <= 1; xx++) {
+                vec2 q = vUv + vec2(float(xx), float(yy)) * pxl * 2.0;
+                sc3 += texture(uColor, q).rgb; al3 += texture(uAlbedo, q).rgb;
+            }
+        // lighting = picture / albedo, with an albedo floor of 0.25 per channel and sample (like the night background below): with
+        // a floor only on the sum of nine samples, dark albedo channels blew up the lighting - a red barn at night had a "lamp
+        // strength" of 0.84 and a flashlight beam on grass a blue colour
+        vec3 illum = sc3 / max(al3, vec3(9.0 * 0.25));
+        float strength = dot(illum, LUMA);
+        // outdoors and through a window: lamp light is light clearly stronger than the rest of the night in the frame
+        // (flashlight, street lamp); Viewpoint's night with an adapted eye "lights" the whole yard evenly - that is not a lamp.
+        // Night background = lower quartile of light strength from 16 points of the frame (a flashlight beam does not raise it)
+        // (stronger than the background but not blue: the moon on an open field next to a dark forest is also "stronger than the
+        // background", only it is cold - the meadow shone like ice and the far forest with cyan fireflies)
+        float rb = illum.r / max(illum.b, 1e-4);
+        // the light round the pixel must agree: a lamp, a window or a flashlight lights an area across different
+        // surfaces, while a red surface is red on its own. Where the albedo does not explain the picture (missing or a
+        // texel off on a character, Viewpoint's far world without albedo, the albedo floor on dark blue channels)
+        // picture / albedo comes out as warm, strong light: at dusk a zombie's red plaid shirt 15-25 m away kept its
+        // colour and brightness through the night steps and shone orange-red, up close it was dull. Light on a ring of
+        // ~0.6 m round the pixel (8 samples, sky skipped); warmth and strength count only as far as the ring confirms them.
+        float ringS = 1e3;
+        {
+            float mpp = z < 1.0 ? length(scenePos(vUv + vec2(pxl.x, 0.0), z) - scenePos(vUv, z)) : 0.0;
+            float rPx = mpp > 1e-6 ? clamp(0.6 / mpp, 6.0, 48.0) : 8.0;
+            vec3 ilR = vec3(0.0), ilRW = vec3(0.0); float nR = 0.0;
+            for (int i = 0; i < 8; i++) {
+                float a = 0.785398 * float(i);
+                vec2 q = vUv + vec2(cos(a), sin(a)) * rPx * pxl;
+                if (texture(uDepth, q + gJitter).r >= 1.0 && farDist(q + gJitter) < 0.0) continue;
+                vec3 cq = max(texture(uColor, q).rgb, 0.0), aq = texture(uAlbedo, q).rgb;
+                ilR += cq / max(aq, vec3(0.25)); ilRW += cq / max(aq, vec3(0.04));
+                nR += 1.0;
+            }
+            if (nR >= 2.0) {
+                ringS = dot(ilR, LUMA) / nR;
+                ringRb = ilR.r / max(ilR.b, 1e-4);
+                ringRbW = ilRW.r / max(ilRW.b, 1e-4);
+                ringRatio = ringS / ambient;
+            }
+            // (a light source itself - a lit window, a lamp's bulb - is bright in the picture and smaller than the ring:
+            //  no ring check for it; a red shirt at dusk is dark in the picture)
+            float own = smoothstep(0.15, 0.35, dot(sc3 / 9.0, LUMA));
+            ringS = mix(ringS, 1e3, own); ringRb = mix(ringRb, 1e3, own); ringRbW = mix(ringRbW, 1e3, own);
+        }
+        // (warm colour alone is not enough: with the albedo floor a red barn and red leaves at night came out as "lamp"
+        //  and glowed in the dark - lamp light must also be clearly stronger than the night background)
+        lightRatio = strength / ambient;
+        // (the night outdoors seen from a building, through a window or a door: Viewpoint's eye is then adapted to the dark
+        //  room, so its picture of the outdoors is several times brighter than with the eye outdoors, while the background
+        //  above is the sky's light, the same either way. The plain night ground behind the glass came out "clearly stronger
+        //  than the background", its grey-blue sky light (r/b ~0.78 on screen) passed as warm, and as lamp light it skipped
+        //  every night step: a flat grey yard with a garden chair readable on a moonless night. There strength cannot tell a
+        //  lamp, so the colour has to: lamps and lit windows are clearly warm, the night's own light is not.)
+        outFromIn = inside * (1.0 - pixIn) * (1.0 - day);
+        float warm = smoothstep(1.5, 3.0, min(strength, ringS) / ambient)
+                   * smoothstep(mix(0.55, 0.9, outFromIn), mix(0.75, 1.2, outFromIn), min(rb, ringRb));
+        // in a building the threshold is higher: weak light leaking through walls (Viewpoint) must not brighten neighbouring
+        // rooms like a lamp - only what a lamp really lights gets relief (measured: a room with a lamp ~0.85)
+        lampLit = mix(smoothstep(0.35, 0.797, strength) * warm, smoothstep(0.25, 0.65, strength), pixIn) * (1.0 - skyK);
+        // (in a building the mask is colour-blind, so a patch of moonlight through a window on the floor of a dark room counts
+        //  as lamp light too, and step 4 moved its light to the warm white of lamps: the cool patch came out orange, r/b
+        //  1.42-1.50 on screen against Viewpoint's 0.80-0.86. Moonlight is cool light with the moon up in a room the game
+        //  does not count as lit; it keeps the lamp mask's other reliefs and only keeps its own colour.)
+        moonPatch = pixIn * (1.0 - day) * smoothstep(0.06, 0.25, moonGeo) * (1.0 - smoothstep(0.75, 0.95, min(rb, ringRb)))
+                  * (1.0 - smoothstep(0.15, 0.3, texelFetch(uOcFrame, ivec2(1, 0), 0).b));
+        // a torch lights half the frame and raises the night background itself (strength/background only ~2.2), so "warm" caught
+        // it at ~0.3 and the night steps turned the fire into white light (Viewpoint gave r/b 3.6, we 1.15). By colour alone fire
+        // cannot be told reliably from a flashlight beam (both warm; r/g depends on the night: 1.15-1.34 under a torch, ~1.14
+        // under a flashlight - a test with r/g made the flashlight lemon-yellow or lost the torch), so fire is light within the
+        // range of a lit torch (positions from this mod's Java part), warmer than the night and clearly strong
+        float nearFire = 0.0;
+        if (uOcFireCount > 0 && z < 1.0) {
+            vec3 pF = scenePos(vUv, z);
+            for (int i = 0; i < 4; i++) {
+                if (i >= uOcFireCount) break;
+                vec4 f = uOcFires[i];
+                nearFire = max(nearFire, 1.0 - smoothstep(0.6 * f.w, f.w, length(pF - f.xyz)));
+            }
+        }
+        // (the lighting under a torch at night measured r/b 0.85-1.3 and strength 0.2-0.3: the moonless blue background is in
+        //  it too, so with r/b 0.95-1.3 and strength 0.25-0.5 the mask stayed ~0 and the night steps greyed the fire's light)
+        fireLit = nearFire * smoothstep(0.8, 1.05, rb) * smoothstep(0.1, 0.25, strength) * smoothstep(0.3, 0.8, uNight)
+                * (1.0 - skyK);
+    }
+    // the outdoors seen from a building with the flashlight on: Viewpoint lights the window pane itself with the beam, and
+    // glass draws no depth, so behind the lit pane the far trees and the horizon carried the beam's warm light and passed
+    // for lamp light (the higher the beam on the glass, the more of the far world behind it) - lit as by day while the
+    // same trees seen through the open door stayed night. Beyond the beam's reach (Viewpoint's beam ends at ~13-15 m, see
+    // step 7g) light ahead of the camera in the outdoors seen from a building is not a lamp; nearer, the beam lights the
+    // ground outside the window for real.
+    // In a house without power as well: the rule was first made for a building with power (see powerK above), and in a
+    // dark house the tree crowns behind the pane, lit by the beam on the glass, kept passing for lamp light, so the
+    // night's far limit and its floor skipped them - the far trees came out orange and lit as by day while the same
+    // trees seen from outside with the flashlight stayed black (the player's note, 3 December 2026).
+    // Street lamps and lit windows out there keep their light: the beam on the pane is the flashlight's near-white
+    // (picture r/b ~1.2 on the lit pane), a sodium lamp and its pool are clearly warmer (2.2-3.0), as the lamp pools in
+    // step 7g tell them (lighting with the 0.04 albedo floor, confirmed on the ring). Without this the whole cone beyond
+    // 13-18 m lost its lamps, through an open door too: with the flashlight on, the street lamp, its pool and the car under
+    // it went black (the street in the doorway 6.5 on screen against 6.9 with the flashlight off; now 9.4).
+    float paneBeam = 0.0, beamNear = 0.0;
+    if (uOcFlashlight > 0.5 && outFromIn > 0.001) {
+        vec4 eN = gInv * vec4(0.0, 0.0, -1.0, 1.0), eF = gInv * vec4(0.0, 0.0, 1.0, 1.0);
+        float ahead = smoothstep(0.8, 0.88, dot(viewRay(vUv), normalize(eF.xyz / eF.w - eN.xyz / eN.w)));
+        vec3 ilP = max(src.rgb, 0.0) / max(texture(uAlbedo, vUv).rgb, vec3(0.04));
+        float lampColP = smoothstep(1.3, 2.0, min(ilP.r / max(ilP.b, 1e-4), ringRbW));
+        paneBeam = outFromIn * ahead * smoothstep(13.0, 18.0, distEye) * (1.0 - lampColP);
+        beamNear = ahead * (1.0 - smoothstep(13.0, 18.0, distEye));
+        lampLit *= 1.0 - paneBeam;
+    }
+    // the player's flashlight on the outdoors obeys the night's far limit (step 7a): Viewpoint's beam reaches far (its
+    // flashlights.reach is 50 m), and the lamp mask takes what the beam lights for lamp light, which step 7a left
+    // undarkened and step 7g kept at 0.85 of Viewpoint's picture at any distance - a wall or a tree 15-30 m ahead, a band
+    // of a car park at the horizon came up as bright as the spot at the feet while the night round them had sunk into
+    // black, as if the night's limit did not apply to the flashlight (the player's note, 2 December 2026). Light ahead of
+    // the camera (the beam follows the view), outdoors, in the flashlight's near-white - not the warm light of street lamps
+    // and lit windows, told by the colour of the lighting as for the pane above - gets 7a's darkening with the distance like
+    // the rest of the night, and 7g's floors for bright points, the beam and lamp pools the same limit (farLim). Up to ~6 m
+    // (the spot at the feet) it is below 3 %. Not in fog: there the beam lights the air itself, and that look stays. Not
+    // with mains power: a shop front lit white by its own lamps 25 m ahead has the flashlight's colour too, and with the
+    // flashlight on it lost a third of its light (the frame's far band 15.1 -> 10.0); in a lit town the beam keeps its reach.
+    float flashFar = 0.0;
+    float flashAhead = 0.0;          // the flashlight's cone ahead of the camera (step 7j spares only that)
+    if (uOcFlashlight > 0.5 && skyK < 0.999) {
+        vec2 ndcF = vUv * 2.0 - 1.0;
+        vec4 fA = gInv * vec4(ndcF, -1.0, 1.0), fB = gInv * vec4(ndcF, 1.0, 1.0);
+        vec4 fN = gInv * vec4(0.0, 0.0, -1.0, 1.0), fF = gInv * vec4(0.0, 0.0, 1.0, 1.0);
+        float aheadF = smoothstep(0.8, 0.88, dot(normalize(fB.xyz / fB.w - fA.xyz / fA.w), normalize(fF.xyz / fF.w - fN.xyz / fN.w)));
+        vec3 ilF = max(src.rgb, 0.0) / max(texture(uAlbedo, vUv).rgb, vec3(0.04));
+        float lampColF = smoothstep(1.3, 2.0, min(ilF.r / max(ilF.b, 1e-4), ringRbW));
+        flashAhead = aheadF;
+        flashFar = aheadF * (1.0 - lampColF) * (1.0 - pixIn) * (1.0 - max(ocHaze(), ocThickFog(rain)))
+                 * (1.0 - clamp(uOcGridPower, 0.0, 1.0));
+    }
+    // a room the game counts as lit at night (this mod's Java part: uOcRoomLight, the player's room or the room just ahead):
+    // the whole room is lamp light. Viewpoint 0.1.7 lights such a room evenly and its eye stays open as if the room were
+    // dark (measured on 1 December 2026, a bedroom with its ceiling light on: eye 1e-3.66, the lighting 0.40-0.46
+    // against the mask's 0.25-0.65), so the mask above caught only the ceiling round the bulb and every night step
+    // darkened the rest. The room's look comes from step 7g3. Like the room floor in 7g, this counts for everything
+    // indoors in the frame: a dark room next door stays as dark as Viewpoint draws it; the outdoors behind the windows is
+    // not indoors (pixIn).
+    // Seen from outdoors only the player's own storey and those below it count (a point 0.3 below the surface, so a
+    // ceiling belongs to the room under it): the room ahead is on the player's storey, while a roof seen from below lies
+    // in the plan of the storey above and counted as part of the lit room. The roof of a lit house then brightened
+    // whenever the player, within 5 squares of it, turned towards the house (Java's room ahead) and darkened again
+    // when they turned away (the roof's edge +0.8/255 on screen at a fixed view, the lit windows +2.3 as intended).
+    float litLv = (z < 1.0 && planLevel(scenePos(vUv, z), -0.3) > lvHere) ? inside : 1.0;
+    float roomLitN = smoothstep(0.15, 0.3, texelFetch(uOcFrame, ivec2(1, 0), 0).b) * smoothstep(0.3, 0.8, uNight)
+                   * pixIn * (1.0 - underP) * (1.0 - skyK) * litLv;
+    lampLit = max(lampLit, roomLitN);
+    if (skyK < 0.999 && OPTION_OC_DEHAZE > 0.0) {
+        float far = smoothstep(30.0, 250.0, dist);
+        // (not in thick fog: there the veil is the weather, and taking it off thinned True Weathers' fog to a light haze;
+        //  storms keep it, as their haze is not fog)
+        float veil = OPTION_OC_DEHAZE * 0.12 * far * (1.0 - 0.5 * rain) * (1.0 - skyK) * (1.0 - ocThickFog(rain));
+        c = max(c - veil, 0.0) / (1.0 - veil);
+    }
+
+    // 1b. the distance blends with the sky right above it (colour from the nearest sky pixel above). Viewpoint's fog can be
+    //     brighter than a rainy sky near the horizon and distant trees looked like pale cut-outs; here, after the fog,
+    //     we pull them towards the sky. Weakly in fair weather, more in rain and fog.
+    if (skyK < 0.999 && OPTION_OC_SKY_BLEND > 0.0) {
+        float d = dist;
+        float wetAir = max(rain, ocHaze());
+        float start = mix(60.0, 12.0, wetAir);
+        if (d > start) {
+            vec3 skyC = vec3(0.0); float found = 0.0;
+            for (int i = 1; i <= 12; i++) {
+                vec2 uv = vUv + vec2(0.0, 0.02 * float(i));
+                if (uv.y > 1.0) break;
+                if (texture(uDepth, uv + gJitter).r >= 1.0 && farDist(uv + gJitter) < 0.0) {
+                    // the colour is read a little higher, clear of the edge of a crown or a roof, but only where that is
+                    // sky too: through a window the sky over distant trees is a thin strip under the frame, and the probe
+                    // (steps of 0.02 of the frame height) landed in that strip for one row and over it for the next, so the
+                    // colour came from the frame for every other band of rows - horizontal stripes 0.02 of the frame high
+                    // (~29 px at 1440p) on distant trees seen through glass
+                    vec2 u1 = uv + vec2(0.0, 0.01), u2 = uv + vec2(0.012 * (hash(vUv * 91.0) - 0.5), 0.02);
+                    u1 = texture(uDepth, u1 + gJitter).r >= 1.0 && farDist(u1 + gJitter) < 0.0 ? u1 : uv;
+                    u2 = texture(uDepth, u2 + gJitter).r >= 1.0 && farDist(u2 + gJitter) < 0.0 ? u2 : uv;
+                    skyC = 0.5 * (texture(uColor, u1).rgb + texture(uColor, u2).rgb);
+                    found = 1.0;
+                    break;
+                }
+            }
+            if (found > 0.0) {
+                // (not below ground: no sky down there, and in fog the far end of a sewer took the colour of a pale sky)
+                float k = smoothstep(start, start + mix(320.0, 100.0, wetAir), d) * mix(0.3, 0.8, wetAir) * OPTION_OC_SKY_BLEND * (1.0 - skyK)
+                        * (1.0 - under);
+                c = mix(c, min(skyC, vec3(dot(c, LUMA) * 3.0 + 0.05)), clamp(k, 0.0, 0.8));
+                // at dusk and at night the far ground does not shine brighter than the sky above it (from a tower-block roof: a rusty
+                // band of ground under a darker sky)
+                // (by day under thick clouds too: the city seen from a roof sank in a milky veil brighter than the sky)
+                float capK = smoothstep(0.5 * start, start + 80.0, d) * max(1.0 - day, 0.6 * smoothstep(0.5, 0.8, uOvercast)) * (1.0 - skyK);
+                float Lsky = dot(skyC, LUMA), Lc0 = dot(c, LUMA);
+                if (Lc0 > Lsky * 0.9 && Lc0 > 1e-4) c *= mix(1.0, Lsky * 0.9 / Lc0, capK);
+            }
+        }
+    }
+
+    // 1b2. thick fog: Viewpoint (with True Weathers' veil) draws True Weathers' "fog" (game fog 0.85) as a light haze with
+    //      the far world in sight and its "dense fog" (1.0) as an ordinary fog. In thick fog the air closes in from the
+    //      player's eyes: a medium of even density whose visual range (Koschmieder: contrast down to 2 %) follows the far
+    //      end of Viewpoint's fog, about 11 m at "dense fog" (40 m) and 55 m at True Weathers' "fog" (200 m). Its light is
+    //      the same in every direction and every frame: Viewpoint's all-round light of the mist (0.7 of the sky light,
+    //      grey at night, lib/mist.glsl mistRound), brought to the screen by this frame's exposure and Viewpoint's curve,
+    //      mostly grey with a trace of the sky light's hue - never the colour of the sky on screen (a dusk sky turned the
+    //      whole fog pink, and sky samples that came and went with the view made it flicker). Outdoors only, not below
+    //      ground, not in rain, snow or storms (ocThickFog); thinner at night and on what a lamp or a flashlight lights, so
+    //      a light stays readable close by.
+    {
+        float thick = ocThickFog(rain) * (1.0 - underP);
+        float skyLum = dot(max(uSkyLevel, vec3(0.0)), LUMA);
+        if (thick > 0.001 && skyLum > 0.0 && uExposure > 0.0) {
+            float nightK = smoothstep(0.1, 0.7, uNight);
+            vec3 allRound = 0.7 * mix(max(uSkyLevel, vec3(0.0)), vec3(skyLum), 0.85 * nightK);
+            float fogL;
+            vec3 fogC = toneFilmic(uExposure * allRound, fogL);
+            fogC = mix(vec3(fogL), fogC, 0.2) * vec3(0.97, 1.0, 1.04);
+            // (uSkyLevel keeps the eye's night floor, which the sky on screen does not show: before dawn the fog came out
+            //  as a grey-blue wall under a black sky. The fog's light fades on Viewpoint's night measure so that a night
+            //  or pre-dawn fog stays about as dark as the sky behind it; dusk, still lit, keeps it.)
+            fogC *= 1.0 - 0.85 * smoothstep(0.05, 0.45, uNight);
+            float range = clamp(0.28 * uSceneFog.y, 8.0, 90.0);
+            float sigma = 3.912 / range * mix(1.0, 0.6, nightK);      // -ln(0.02) / visual range
+            float dT = z < 1.0 ? distEye : dist;
+            // (a room keeps its clear air for the player in the building and for a look in at its door; a room of a house
+            //  further away is seen through the fog outside it: the rooms behind the windows of houses across the street
+            //  used to stay clear, and in "fog" their windows read as sharp dark and lit squares on the grey houses)
+            // Only a room the floor plan holds: a point it does not hold (the open air over the roof line, the far world)
+            // keeps the player's own "indoors" in a house without power while the flashlight is off (see unknownOut), so
+            // from such a room a tree crown seen through the door or a window kept clear air and stood sharp and coloured
+            // in the dense fog, and came and went as the player walked (the player's note, 3 December 2026).
+            float roomClear = pixIn * max(inside, 1.0 - smoothstep(3.0, 8.0, dT)) * (1.0 - unknownPix);
+            // (lamp light stays readable only within the fog's visual range: a lamp-lit wall or fence far behind the fog
+            //  kept 40 % of its light at any distance and shone through the dense fog in points)
+            // (and not for a room seen through a window from outdoors, beyond the look in at its door: a lit shop's shelves
+            //  behind the glass kept that relief while the wall round the window, as far away, sank into the fog, so the
+            //  panes stood out of the grey with their colours - the player's note, 3 December 2026)
+            float lampNear = lampLit * (1.0 - smoothstep(3.912 / sigma, 7.824 / sigma, dT)) * (1.0 - pixIn * (1.0 - roomClear));
+            float amt = (1.0 - exp(-max(dT - 1.0, 0.0) * sigma)) * (1.0 - roomClear) * (1.0 - 0.6 * lampNear);
+            float fogK = thick * (amt * (1.0 - skyK) + skyK);
+            c = mix(c, fogC, fogK);
+            // Viewpoint's picture, which the later steps take as the reference (the night's floors, bright points, the
+            // colour of lamp light), is fogged the same way beyond the fog's visual range (fully from twice that): from it
+            // they brought back what the fog had hidden - the trees and houses of Viewpoint's much lighter fog beyond the
+            // render edge, lamp-lit fences far in the fog. Within the visual range it stays Viewpoint's, so the
+            // flashlight's beam and the near ground look as before.
+            float farFog = fogK * smoothstep(3.912 / sigma, 7.824 / sigma, dT);
+            src.rgb = mix(src.rgb, fogC, farFog);
+            fogCover = farFog;
+            fogRoom = fogK * pixIn * (1.0 - roomClear);
+        }
+    }
+    // 1b3. in thick fog the sky is fog as well: from here on it is graded as the far world it hides, so the far world and
+    //      the sky meet in one colour at the edge of what Viewpoint draws. Graded as sky (darkened less at night and at
+    //      dawn, the twilight's floor and glow, the shadow detail of step 9 only near the horizon) the fog over the sky
+    //      came out up to ~5x brighter than the same fog over the land (dense fog at 6:30: 18 against 4 on screen,
+    //      at dusk towards the sun 7 levels at the edge), and trees, roofs and the render edge stood out as silhouettes,
+    //      most of all towards the sun.
+    {
+        float fogSky = ocThickFog(rain) * (1.0 - underP);
+        skyK *= 1.0 - fogSky;
+        isSky = skyK > 0.5;
+    }
+
+    // 1c. a low sun behind rain or a thick cloud deck: Viewpoint's sun scattering lights the air towards the sun as if
+    //     the sky were clear - a big white glow through the trees and over the distance, like a fire in the forest - and
+    //     at sunset the sun's side of the world under the clouds turns orange-red. A grey sky lets little of a low sun
+    //     through, so towards it the glow is damped and the warm cast mostly taken out. A high sun through clouds and a
+    //     clear sunset keep their light. The world only: the sky and its clouds stay as Viewpoint draws them.
+    {
+        float cover = max(clamp(uOvercast, 0.0, 1.0), uTWActive * uTWCloud);
+        float greyS = max(smoothstep(0.1, 0.5, rain), smoothstep(0.65, 0.95, cover));
+        float lowSun = (1.0 - smoothstep(0.08, 0.3, uSunTrue.y)) * smoothstep(-0.2, -0.04, uSunTrue.y);
+        float kG = greyS * lowSun * (1.0 - underP) * (1.0 - smoothstep(0.5, 0.9, uNight));
+        if (kG > 0.001 && abs(determinant(uPlainViewProjection)) > 1e-12) {
+            vec3 ray = viewRay(vUv);
+            vec3 sunD = normalize(uSunTrue + vec3(0.0, 1e-5, 0.0));
+            float toSun = max(dot(ray, sunD), 0.0);
+            float side = smoothstep(-0.3, 0.7, dot(normalize(ray.xz + vec2(1e-5)), normalize(sunD.xz + vec2(1e-5))));
+            // the scattered light grows with the air in front: little on near things, all of it on the far world
+            float air = (1.0 - skyK) * max(smoothstep(5.0, 80.0, dist), fogCover) * (1.0 - pixIn);
+            float L = dot(c, LUMA);
+            // (only the bright part, above ~0.3, is pulled down, with a soft knee; lamps and fires keep their light)
+            float glow = kG * pow(toSun, 3.0) * air * (1.0 - lampLit) * (1.0 - fireLit);
+            float Lk = L > 0.3 ? 0.3 + (L - 0.3) / (1.0 + 3.0 * (L - 0.3)) : L;
+            c *= mix(1.0, Lk / max(L, 1e-4), glow);
+            float warmC = smoothstep(1.05, 1.4, c.r / max(c.b, 1e-4));
+            c = mix(c, vec3(dot(c, LUMA)), 0.9 * kG * side * warmC * max(air, 0.5 * (1.0 - pixIn) * (1.0 - skyK)));
+        }
+    }
+
+    // rain and storm work weaker in a building (it rains outside, it is dry inside): about 30% remains, plus 6c below
+    float rainC = rain * (1.0 - 0.7 * pixIn), stormC = storm * (1.0 - 0.7 * pixIn);
+
+    // 1d. the outdoors seen from a dark building at night (through a window or a door, the sky above it too): on a bright
+    //     moonlit night Viewpoint's eye adapts to the dark room and its picture of the outdoors is ~3.5-4.5x brighter than with
+    //     the eye outdoors (yard 6-30 m: 56 against 17/255 at full moon, 49 against 11 at gibbous), while on a darker night
+    //     the eye is fully open either way (new moon, a quarter: the same picture inside and out). Every night step below
+    //     works from Viewpoint's picture, so the yard behind the glass came out as day (45 against 8 on screen) and the sky
+    //     behind it grey (43 against 0). The picture of the outdoors is brought back to the outdoor eye first, by the night's
+    //     brightness Viewpoint adapts to (uAdapted, the same inside and out: ~1e-2.9 at a quarter, ~1e-1.9 at full moon), in a
+    //     room without the light on (a lit room keeps the eye from opening).
+    //     Only at night by the game's clock (uNight): at dawn and dusk the sun is below the horizon (day ~0) while the game
+    //     still or already has its day (uNight 0.05-0.15 against ~1 at midnight), and Viewpoint's eye is as open as at full
+    //     moon (1e-1.9 to 1e-2.1 at 7:00) or more, so the step cannot tell that hour from a moonlit night by the eye. It took
+    //     the outdoors behind the window down to a fifth: from Spiffo's dining room the window came out at 0.25-0.47 of the
+    //     same view from outside at 7:00-8:00 and 18:00 (2.0 against 6-7 on screen at 7:00), a dark window in a grey dawn.
+    //     Now 0.83-0.86 at 7:00 and 0.94-1.29 from 7:30 to 18:00, with True Weathers and without (Viewpoint alone, its eye
+    //     adapted to the room, shows the window at 0.94-1.51 of the outdoors then); at full moon and at a quarter the yard
+    //     seen from the dark room is as it was.
+    if (uAdapted > 0.0) {
+        float outSeen = z < 1.0 ? 1.0 - pixIn : 1.0;    // the far world and the sky are outdoors
+        float eyeIn = inside * (1.0 - day) * smoothstep(0.2, 0.5, uNight) * outSeen
+                    * (1.0 - smoothstep(0.15, 0.3, texelFetch(uOcFrame, ivec2(1, 0), 0).b));
+        float kEye = mix(1.0, 0.21, eyeIn * smoothstep(-2.9, -2.4, log(uAdapted) / log(10.0)));
+        c *= kEye;
+        src.rgb *= kEye;
+    }
+
+    // 2. mood: darker midtones, contrast round 18% grey; under full cloud darker by day as well
+    // (what a flashlight lights does not darken from storm and rain - in hail the beam was 4x weaker than in rain)
+    float mood = OPTION_OC_MOOD * (1.0 + 0.4 * stormC * (1.0 - lampLit));
+    // overcast by the weather (True Weathers): Viewpoint's sky lags behind it - at "cloudy" it can still shine with sun
+    // between the cumulus, with sharp shadows and saturated colour (a cloudy afternoon looked like a fair day).
+    // Then greyer, without the sun's warmth and flatter (diffuse light), the more so the fewer clouds on Viewpoint's sky.
+    float greyDay = smoothstep(0.6, 0.9, uTWActive * uTWCloud) * day;
+    float sunGap = greyDay * (1.0 - smoothstep(0.5, 0.85, uOvercast));
+    float cloudsDim = max(smoothstep(0.4, 1.0, uOvercast) * day, 1.6 * greyDay);
+    // rainy daytime: Viewpoint's sun strength falls to ~0.3 in a downpour at noon (its uNight ~0.16), and the darker
+    // midtones, the rain dimming and the deeper shadows multiplied into dusk (near grass ~20-25 on screen at noon, ~55-60
+    // in Viewpoint). By day (from uNight, not from the sun) under rain the light is flat: the gloom stays in
+    // the colour (grey, cool, less saturated) and in the sky, the shadows are deepened less and the rain dims less.
+    float dayL = 1.0 - smoothstep(0.3, 0.7, uNight);
+    float flatDay = dayL * rainC * (1.0 - lampLit);
+    // the sky's deep shadows in the half-light (the shaded bases of Viewpoint's low clouds, the cloud deck at dusk and
+    // dawn): the mood darkens them less - with the game's screen contrast (step 9) they sank into flat black patches
+    // (dusk and dawn after rain: 18-40% of the sky below 8/255 on screen, Viewpoint alone 16-42%). Only their
+    // brightness is lifted: the colour (hue and saturation) stays the mood's, so the warm dusk keeps its colour. Not at
+    // night: the night sky stays black.
+    float moodSky = isSky ? mood * mix(mix(0.3, 1.0, smoothstep(0.03, 0.2, dot(c, LUMA))), 1.0, smoothstep(0.35, 0.8, uNight))
+                          : mood;
+    vec3 cPre2 = c;
+    float dim2 = mix(1.0, 0.85, rainC * (1.0 - lampLit) * (1.0 - 0.8 * dayL)) * (1.0 - 0.15 * OPTION_OC_MOOD * cloudsDim);
+    c *= mix(1.0, 0.78, mood * (1.0 - 0.6 * flatDay)) * dim2;
+    vec3 lc = log2(max(c, 1e-5) / 0.4);
+    c = 0.4 * exp2(lc * (1.0 + 0.25 * mood * mix(vec3(1.0), vec3(1.0 - 1.0 * flatDay), lessThan(lc, vec3(0.0)))));
+    if (moodSky < mood - 1e-4) {
+        vec3 cl = cPre2 * mix(1.0, 0.78, moodSky * (1.0 - 0.6 * flatDay)) * dim2;
+        vec3 lcl = log2(max(cl, 1e-5) / 0.4);
+        cl = 0.4 * exp2(lcl * (1.0 + 0.25 * moodSky * mix(vec3(1.0), vec3(1.0 - 1.0 * flatDay), lessThan(lcl, vec3(0.0)))));
+        c *= dot(cl, LUMA) / max(dot(c, LUMA), 1e-6);
+    }
+    // flatter = weaker highlights (sun between the cumulus), shadows and distance not lifted (lifting gave a milky distance)
+    { float Lg = dot(c, LUMA); if (Lg > 0.3) c *= mix(1.0, (0.3 + (Lg - 0.3) * 0.7) / Lg, OPTION_OC_MOOD * sunGap / 0.6); }
+
+    // 3. brightness-dependent saturation + vibrance (weakly saturated colours get more)
+    float L = dot(c, LUMA);
+    float tone = smoothstep(0.02, 0.35, L);                    // 0 = shadow, 1 = light
+    // (rain takes colour away: in a downpour at noon the ground came out at 0.47-0.56 saturation against Viewpoint's
+    //  0.37-0.39, and 0.46-0.53 against 0.35-0.38 in ordinary rain, more colourful than without the pack, so a rainy day
+    //  looked sunny; now about as much colour as Viewpoint's, ordinary rain almost the full step)
+    float sat = mix(0.8, OPTION_OC_COLOUR * 1.1, tone) * mix(1.0, 0.55, min(1.6 * rainC, 1.0));
+    float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    float chroma = (mx - mn) / max(mx, 1e-4);
+    sat *= 1.0 + 0.9 * (OPTION_OC_COLOUR - 1.0) * (1.0 - chroma);
+    sat *= mix(1.0, 0.82, greyDay * (1.0 - rainC));            // under clouds colours turn greyer (rain has its own)
+    // far away in rain and fog the air between takes the colour out: the vibrance above made the tops of distant roofs, half
+    // hidden in Viewpoint's grey fog, glow orange in a downpour
+    sat *= 1.0 - 0.7 * max(smoothstep(40.0, 200.0, dist), fogCover) * (1.0 - skyK) * clamp(max(rain, ocHaze()), 0.0, 1.0);
+    // the weakest channel does not drop below 30% of its value: on strongly warm walls blue fell to zero
+    // and orange came out flat, "clipped" (a West Point corridor by day 145,40,0); ordinary colours unchanged
+    if (L > mn + 1e-4) sat = min(sat, (L - 0.3 * mn) / (L - mn));
+    c = max(vec3(L) + (c - vec3(L)) * sat, 0.0);
+
+    // 4. warm light, cool shadow (weaker in rain, none at night)
+    float w = OPTION_OC_WARMTH * (1.0 - 0.6 * rainC) * (1.0 - 0.8 * lampLit);
+    vec3 cool = vec3(0.88, 0.98, 1.12), warm = vec3(1.12, 1.0, 0.85);
+    // in sunlight shadow and light by the lighting (picture / surface colour), not by brightness: a bright thing in shade
+    // (a cream sheet, a white wall) had the brightness of "light" and got the sun's warmth instead of the sky's coolness -
+    // a yellow filter in the shadows (a wall in shade b/r 0.79, 0.91 in Viewpoint). Measured at noon:
+    // lighting in sun ~0.95, in shade ~0.55. Under clouds, at night and in a building as before (by brightness)
+    float lit = tone;
+    float sunK = day * (1.0 - greyDay) * (1.0 - smoothstep(0.6, 0.95, uOvercast)) * (1.0 - pixIn);
+    if (sunK > 0.0 && !isSky) {
+        float illL = dot(max(src.rgb, 0.0) / max(texture(uAlbedo, vUv).rgb, vec3(0.04)), LUMA);
+        lit = mix(tone, smoothstep(0.55, 0.9, illL), sunK);
+    }
+    c *= mix(vec3(1.0), cool, w * (1.0 - lit));
+    c *= mix(vec3(1.0), warm, w * lit * day * (1.0 - 0.8 * greyDay));   // under clouds no sun warmth
+    c *= mix(vec3(1.0), vec3(0.95, 0.99, 1.06), rainC * 0.8);   // rain: steely coolness
+    // places lit by a lamp at night: Viewpoint tints them blue (night sky in the windows + cool lamps), and the eye
+    // gets used to the colour of the light - the colour of the lighting itself (picture / surface colour) moves towards the
+    // warm white of lamps, object colours stay; the outdoors behind a window stays night
+    {
+        // (fire stays orange - that is its colour, not a tint the eye gets used to)
+        float kS = 0.85 * lampLit * (1.0 - day) * (1.0 - fireLit) * (1.0 - moonPatch);   // outdoors too: lilac on a birch in a flashlight beam
+        // (on a room seen through a window from outdoors and on a point the floor plan does not hold, only on what the
+        //  thick fog leaves of it: the step divides the picture by the surface colour and puts the lighting's own
+        //  brightness back on it, so over the lamp-lit shelves behind a shop window the grey of the fog took their
+        //  colours again - the panes stood out of the fog in blue and orange while the wall next to them, as far away,
+        //  was gone; the player's note, 3 December 2026)
+        kS *= 1.0 - fogRoom;
+        if (kS > 0.001 && !isSky) {
+            vec3 alR = max(texture(uAlbedo, vUv).rgb, vec3(0.04));
+            vec3 illR = c / alR;
+            float liR = dot(illR, LUMA);
+            vec3 fR = clamp(liR * vec3(1.04, 1.0, 0.9) / max(illR, vec3(1e-4)), vec3(0.5), vec3(2.0));
+            c *= mix(vec3(1.0), fR, kS);
+        }
+    }
+    // the picture graded as by day (mood, colour, the lamps' warm white) before any night step: what a lit room at night
+    // ends up as (7g3)
+    vec3 cLit = c;
+
+    // 4b. heavy sky: blue muted and a little darker (grim even in sunshine); only the blue sky itself, Viewpoint's
+    //     clouds and glows unchanged
+    if (skyK > 0.001) {
+        vec3 c0 = c;
+        float Ls = dot(c, LUMA);
+        float blueSky = smoothstep(0.02, 0.15, c.b - max(c.r, c.g * 0.9));
+        c = mix(c, vec3(Ls) * vec3(0.95, 1.0, 1.08), min(mix(0.6, 1.0, greyDay) * OPTION_OC_MOOD, 1.0) * blueSky * (1.0 - uNight));
+        c *= 1.0 - 0.04 * OPTION_OC_MOOD * blueSky;
+        c = mix(c0, c, skyK);
+    }
+
+    // 4c. a rainy day's sky is grey. In a downpour and a storm Viewpoint keeps its sky of a fair day round the rain
+    //     clouds (blue between them, sunlit tops, the sun shining through), and the steps above (saturation, contrast
+    //     round 18% grey) turned the warm light on the clouds beige and the sun's glow into a big white disc, so a
+    //     downpour looked sunnier than in Viewpoint alone. Rain hangs a veil over the sky: its colour goes, the bright
+    //     part (the sun, sunlit tops) is pulled down with a soft knee, and the whole sky moves towards one grey, the light
+    //     of the mist on the screen (as the thick fog's, step 1b2), the more the heavier the rain. By day only, with the
+    //     sun up (at dawn the eye is open to the dark and the mist's light lifted the black sky of a rainy 6:00 from 2 to
+    //     10/255; dusk and night keep their sky), not below ground; the clouds keep their shapes.
+    {
+        float wetSky = smoothstep(0.15, 0.7, max(rain, 0.8 * storm)) * skyK * (1.0 - smoothstep(0.35, 0.65, uNight))
+                     * (dot(uSunTrue, uSunTrue) > 0.25 ? smoothstep(0.02, 0.3, normalize(uSunTrue).y) : 1.0) * (1.0 - underP);
+        if (wetSky > 0.001) {
+            float Ls = dot(c, LUMA);
+            float Lk = Ls > 0.45 ? 0.45 + (Ls - 0.45) / (1.0 + 4.0 * (Ls - 0.45)) : Ls;
+            // (the mist's light is ~0.52-0.76 at noon in rain, with the eye; 0.8 of it keeps the veil a little below
+            //  Viewpoint's sky: a downpour is grey and dim, not white)
+            float skyLum = dot(max(uSkyLevel, vec3(0.0)), LUMA), veilL = Lk;
+            if (skyLum > 0.0 && uExposure > 0.0) { toneFilmic(uExposure * 0.7 * vec3(skyLum), veilL); veilL *= 0.8; }
+            float Lt = mix(Lk, veilL, 0.5);
+            vec3 keep = Ls > 1e-5 ? c * (Lt / Ls) : vec3(Lt);
+            c = mix(c, mix(vec3(Lt) * vec3(0.97, 0.99, 1.03), keep, 0.15), wetSky);
+        }
+    }
+
+    // 5. night: only the dark parts blue, bright lamps unchanged
+    float dark = 1.0 - smoothstep(0.05, 0.35, dot(c, LUMA));
+    float blue = OPTION_OC_NIGHT * uNight * dark * (1.0 - lampLit);   // no night blue in lamp light
+    vec3 nightTint = vec3(0.817, 0.923, 1.18) * dot(c, LUMA) / dot(vec3(0.817, 0.923, 1.18), LUMA);
+    c = mix(c, nightTint, blue * 0.5);
+
+    // 6. real darkness: Viewpoint adapts its "eye" to the dark and brightens the night. When the eye is adapted
+    //    to a brightness below the threshold (cd/m2), we give back part of that darkness: the darker it really is (new moon,
+    //    a house without power), the stronger (measured: a new-moon night ~5e-5); a full moon gives more light, so it darkens
+    //    less. Never darker than ~40% of Viewpoint's picture, so the road and silhouettes stay visible. Bright lamps stay bright.
+    if (OPTION_OC_DARKNESS > 0.0 && uAdapted > 0.0) {
+        float lg = log(uAdapted) / log(10.0);
+        float amount = smoothstep(log(OPTION_OC_DARK_FLOOR) / log(10.0), -3.5, lg);   // with the moon (eye ~1e-2.5) also a clear darkness
+        // by day in a building the eye also adapts to the gloom, but an interior with windows at noon must not sink into black
+        // (library: half the hall black, zombies invisible 5 m away) - darkness by day in a building much weaker
+        amount *= 1.0 - 0.7 * day * pixIn * (1.0 - underP);                 // underground there is no day
+        // full overcast hides stars and moon: the night under clouds is darker (down to -25%)
+        float clouds = clamp(uOvercast, 0.0, 1.0) * amount;
+        // a little gentler outdoors (at new moon it was too dark), full darkness in a building
+        float k = (1.0 - OPTION_OC_DARKNESS * amount * mix(0.85, 1.0, pixIn)) * (1.0 - 0.25 * clouds);
+        float lamp = smoothstep(0.55, 0.95, dot(c, LUMA));     // lamp = really bright (a white shirt is not a lamp)
+        lamp = max(lamp, lampLit);
+        // in fog and rain a flashlight lights up the air itself (Viewpoint's scattering) - such a "wall of light"
+        // does not get full relief from the darkness, otherwise the yellow fog hid more than the darkness did
+        // (only real fog - in hail and downpours the flashlight should shine normally)
+        float fogLamp = ocHaze() * (1.0 - day);
+        lamp *= 1.0 - 0.3 * fogLamp;
+        float sky = skyK * mix(mix(0.9, 0.4, smoothstep(0.3, 0.9, uNight)), 0.0, inside);   // the sky is darkened less (the glow before dawn must show); dusk: sky brighter than the ground; the sky behind a window does not shine like dusk from a dark room
+        // a lit room at night: part of the darkness remains (deeper blacks, not brighter than at noon)
+        c *= mix(mix(k, mix(1.0, 0.8, lampLit), lamp), 1.0, sky);
+        // dark things sink into black faster than bright ones (a white fence, the road stay readable): a curve with a fixed
+        // point at 0.5 (at 0.3 a character in a white shirt glowed like a mannequin), stronger the darker it really is
+        if (skyK < 0.999) {
+            float Lc = dot(c, LUMA);
+            // stronger in a building: near windows and doors (light from outside) something is visible, deep in the room almost
+            // black - a flashlight is needed
+            float Lt = 0.5 * pow(max(Lc, 0.0) / 0.5, 1.0 + (0.3 + 0.3 * pixIn) * OPTION_OC_DARKNESS * amount * (1.0 - 0.65 * lamp));
+            // bright but not lamps (a white shirt, skin): a gentle compression above ~0.12 - otherwise the character was
+            // the brightest object of the night, as if lit by a camera flash
+            float knee = 0.0807;
+            float Lk2 = Lt > knee ? knee + (Lt - knee) * mix(1.0, 0.3, OPTION_OC_DARKNESS * amount * (1.0 - lamp)) : Lt;
+            c *= mix(Lc > 1e-5 ? min(Lk2 / Lc, 1.0) : 1.0, 1.0, skyK);
+        }
+    }
+
+    // 6a. flashlight light in fog without yellow: scattered in fog it is whitish (water droplets), and the warm lamp colour
+    //     stays on lit surfaces only in clear air
+    if (lampLit > 0.0 && !isSky) {
+        float fogW = ocHaze() * (1.0 - day);
+        float Lf = dot(c, LUMA);
+        c = mix(c, vec3(Lf) * vec3(0.97, 0.99, 1.02), 0.55 * fogW * lampLit);
+    }
+
+    // 6b. night without colour: by moon and starlight the rods see, so colours fade in the brighter parts too
+    //     (a white shirt does not glow blue); lamps and the flashlight keep their colour
+    if (uAdapted > 0.0 && skyK < 0.999) {
+        float scotC = 1.0 - smoothstep(-2.0, 0.5, log(uAdapted) / log(10.0));
+        float lampC = max(smoothstep(0.55, 0.95, dot(c, LUMA)), lampLit);
+        float Lg = dot(c, LUMA);
+        // (0.75: on the player's screen dark tones come out more saturated than in a screenshot - the white shirt was blue;
+        //  weaker in a building: a room with lamps went grey - a warm wooden ceiling came out grey-brown)
+        c = mix(c, vec3(Lg) * vec3(0.97, 0.99, 1.0), mix(0.75, 0.4, pixIn) * scotC * (1.0 - lampC) * (1.0 - skyK));
+    }
+
+    // 6c. the weather is felt in a building too, but lightly: in rain and storm a little darker, cooler and less colourful
+    //     (grey light from the windows), with snow outside a touch cooler; lamps unchanged
+    if (pixIn > 0.01 && !isSky) {
+        float wetOut = clamp(max(rain, 0.7 * storm), 0.0, 1.0);
+        float snowOut = clamp(max(uSnowStrength, uTWActive * uTWSnow), 0.0, 1.0);
+        float keep = 1.0 - 0.6 * lampLit;
+        float Lw = dot(c, LUMA);
+        c = mix(c, vec3(Lw), 0.12 * wetOut * pixIn * keep);
+        c *= mix(vec3(1.0), vec3(0.93, 0.95, 0.98), wetOut * pixIn * keep);
+        c *= mix(vec3(1.0), vec3(0.98, 0.99, 1.02), snowOut * pixIn * keep);
+    }
+
+    // 7. dark corners: the darkest parts (unlit rooms, deep shade) even darker, at any time of day
+    {
+        float L2 = dot(c, LUMA);
+        float dim = 1.0 - smoothstep(0.0, 0.08, L2);
+        // by day in a building weakly (at noon a room corner should be gloomy, not black); underground there is no day.
+        // By day outdoors barely: shade lifts the whole sky, and the side of a fence facing the sun turned into a black
+        // silhouette (84% of the fence pixels below screen black, 0% in passthrough)
+        c *= 1.0 - OPTION_OC_INDOOR_DARK * 0.45 * dim * (1.0 - day * pixIn * (0.5 + 0.35 * (1.0 - underP)))
+            * (1.0 - 0.75 * day * (1.0 - pixIn) * (1.0 - underP));
+    }
+
+    // 7a0. by day in a building: the player's screen cuts everything below ~7% brightness (measured on the same frame), so
+    //      dark corners at noon came out as black holes without colour - the darkest tones gently raised
+    {
+        float liftK = day * pixIn * (1.0 - underP);
+        if (liftK > 0.0 && !isSky) {
+            float Ld = dot(c, LUMA);
+            // (in a screenshot (F9) a zombie's body in a library corner had ~12, i.e. black on screen - the floor of an interior by day ~35-40 in F9)
+            // the curve L*(1 + a*e^(-L/s)) always rises (smallest slope ~0.5 at 0.12): a brightness-dependent multiplier
+            // through smoothstep did not rise - tones 0.15-0.3 merged into one milky grey, floors without texture.
+            // We multiply the colour (no grey addition - it gave a lilac veil), from ~0.3 upwards unchanged.
+            float Lt = Ld * (1.0 + 3.5 * liftK * exp(-max(Ld, 0.0) / 0.06));
+            float gL = Ld > 1e-4 ? Lt / Ld : 1.0;
+            // the more it is raised, the less of its own colour: the colour of almost black pixels is the cool sky light
+            // from windows and dither - amplified it gave a navy floor and purple trousers
+            vec3 cl = c * gL;
+            float Ll = dot(cl, LUMA);
+            c = vec3(Ll) + (cl - vec3(Ll)) * mix(1.0, 0.35, smoothstep(1.3, 3.0, gL));
+            // bounce light in a hall: the darkest things get a touch of warm-neutral light - in a dark library hall the
+            // zombies were only heads (bodies ~15 in F9, black on screen)
+            c += 0.035 * vec3(1.0, 0.97, 0.92) * liftK * (1.0 - smoothstep(0.0, 0.08, Ld));
+        }
+    }
+
+    // 7a. the night does not reach far: darker and darker with distance (except lamps and lit windows), the distance sinks into gloom
+    //     (the flashlight's light outdoors is not a lamp here, see flashFar at the lamp mask)
+    float farDark = 0.0;                 // this darkening without the lamps' exemption (the flashlight's floors in 7g)
+    if (skyK < 0.999 && OPTION_OC_NIGHT_REACH > 0.0 && uAdapted > 0.0) {
+        float scotR = 1.0 - smoothstep(-2.0, 0.5, log(uAdapted) / log(10.0));
+        // from 4 m to 35 m: slow at first, most of the fall between ~10 and ~25 m
+        float tR = clamp((distEye - 4.0) / 31.0, 0.0, 1.0);
+        float f = 1.0 - pow(max(1.0 - pow(tR, 1.837), 0.0), 2.096);
+        float lampR = max(smoothstep(0.3, 0.75, dot(c, LUMA)), lampLit) * (1.0 - flashFar);
+        farDark = 1.2 * OPTION_OC_NIGHT_REACH * scotR * f * (1.0 - skyK);
+        c *= 1.0 - farDark * (1.0 - lampR);
+    }
+
+    // 7a2. underground (sewers, cellars) there is no daylight: the distance sinks into gloom instead of Viewpoint's bright fog
+    //      in the colour of the sky (deep in the sewers stood a white wall), the whole a little darker; lamps stay
+    if (under > 0.0) {
+        float fU = smoothstep(6.0, 30.0, distEye);
+        // what is two floors up is the surface world seen from below (Viewpoint draws it above the sewers:
+        // asphalt, planks, grass) - in a tunnel it must be a dark ceiling
+        // (the tunnel lamps do not save it - otherwise a lit sewer left a bright street above it)
+        // the floor above counts only when it is not a room (the ceiling of a morgue above a cellar stays)
+        // only downward-facing surfaces (normal from position derivatives): the top edge of a wall lies exactly on the
+        // boundary between floors and gave a dotted line
+        // normal from the neighbours' depth - for each axis the side with the smaller step (screen derivatives at slab edges
+        // gave flickering dots); the world two floors up is ceiling entirely, blades of grass included
+        vec3 pU = scenePos(vUv, z);
+        vec2 pxU = 1.0 / uResolution;
+        float zl = texture(uDepth, vUv - vec2(pxU.x, 0.0)).r, zr = texture(uDepth, vUv + vec2(pxU.x, 0.0)).r;
+        float zd = texture(uDepth, vUv - vec2(0.0, pxU.y)).r, zt = texture(uDepth, vUv + vec2(0.0, pxU.y)).r;
+        vec3 ax = abs(zr - z) < abs(z - zl) ? scenePos(vUv + vec2(pxU.x, 0.0), zr) - pU : pU - scenePos(vUv - vec2(pxU.x, 0.0), zl);
+        vec3 ay = abs(zt - z) < abs(z - zd) ? scenePos(vUv + vec2(0.0, pxU.y), zt) - pU : pU - scenePos(vUv - vec2(0.0, pxU.y), zd);
+        vec3 nU = normalize(cross(ax, ay));
+        vec4 eU = gInv * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
+        if (dot(nU, eU.xyz / eU.w - pU) < 0.0) nU = -nU;
+        float hU = (pU.y + uSceneOrigin.y + 0.3) / LEVEL_H;
+        // edge of a ceiling slab: the pixel hit the slab one moment and the bright wall behind it the next (TAA camera jitter)
+        // and blinked; it is enough that a neighbour 2 px away is ceiling
+        float hMax = hU;
+        for (int i = 0; i < 4; i++) {
+            vec2 q = vUv + (i == 0 ? vec2(2.0 * pxU.x, 0.0) : i == 1 ? vec2(-2.0 * pxU.x, 0.0) : i == 2 ? vec2(0.0, 2.0 * pxU.y) : vec2(0.0, -2.0 * pxU.y));
+            float zq = texture(uDepth, q).r;
+            if (zq < 1.0) hMax = max(hMax, (scenePos(q, zq).y + uSceneOrigin.y + 0.3) / LEVEL_H);
+        }
+        bool overhead = z < 1.0 && (hMax >= float(lvHere) + 1.9
+                     || (nU.y < -0.6 && hU >= float(lvHere) + 0.9 && planIndoor(pU) < 0.5));
+        if (overhead) fU = 1.0;
+        // far away only really bright points count (lamps), not grey fog and not the relief of a lit sewer
+        float Lu = dot(c, LUMA);
+        // ceiling: less colour and compressed bright specks (olive sparks in grass seen from below)
+        if (overhead) c = mix(c, vec3(Lu), 0.6 * under) / (1.0 + 3.0 * Lu * under);
+        float lampU = overhead ? 0.0 : max(max(smoothstep(0.55, 0.95, Lu) * (1.0 - fU), smoothstep(0.85, 1.0, Lu) * fU),
+                                           lampLit * (1.0 - fU));
+        c *= 1.0 - under * (overhead ? 0.85 : 0.25 + 0.7 * fU) * (1.0 - lampU);   // ceiling: a trace of texture remains
+    }
+    // a cellar seen from the surface gets the same "a little darker", so the picture does not change once the player is down
+    if (underP > under) {
+        float Lb = dot(c, LUMA);
+        c *= 1.0 - (underP - under) * 0.25 * (1.0 - max(smoothstep(0.55, 0.95, Lb), lampLit));
+    }
+
+    // 7b. eyes in the dark (when Viewpoint's eye is adapted to the gloom): at night we do not see black, just fewer
+    //     details. The darkest parts: no colour (rods do not see it), less contrast and a touch of softness
+    //     (many rods per nerve), black raised to "eigengrau" and a shifting, coloured eye noise; the centre of
+    //     vision weaker than the periphery (the centre has cones, not rods). Shapes and movement can be sensed, detail goes.
+    if (OPTION_OC_NIGHT_EYE > 0.0 && uAdapted > 0.0) {
+        float scot = 1.0 - smoothstep(-2.0, 0.5, log(uAdapted) / log(10.0));
+        float Ld = dot(c, LUMA);
+        float m = OPTION_OC_NIGHT_EYE * scot * (1.0 - smoothstep(0.03, 0.22, Ld)) * (isSky ? 0.25 : 1.0)   // stars stay sharp
+                * (1.0 - lampLit);                                           // in a lit room the eye sees with cones
+        if (m > 0.001) {
+            vec2 px = 1.0 / uResolution;
+            vec3 soft = 0.25 * (texture(uColor, vUv + vec2(px.x, px.y) * 1.5).rgb + texture(uColor, vUv + vec2(-px.x, px.y) * 1.5).rgb
+                              + texture(uColor, vUv + vec2(px.x, -px.y) * 1.5).rgb + texture(uColor, vUv - px * 1.5).rgb);
+            float Ls = dot(soft, LUMA) * Ld / max(dot(src.rgb, LUMA), 1e-4);   // neighbours' brightness on the corrected scale
+            float Lm = Ld;                                                    // no softness: the blur made blotches on the ceiling
+            vec3 grey = vec3(Lm) * vec3(0.92, 0.98, 1.1);                     // no colour, slightly cool
+            c = mix(c, grey, 0.75 * m);
+            c += vec3(0.006, 0.006, 0.007) * m * (isSky ? 1.0 : 0.6);          // eigengrau: black is never black
+            vec2 q2 = vUv - 0.5; q2.x *= uResolution.x / max(uResolution.y, 1.0);
+            float centre = 1.0 - smoothstep(0.05, 0.4, length(q2));
+            c *= 1.0 - 0.18 * m * centre;                                     // centre of vision weaker
+            ivec2 cell = ivec2(gl_FragCoord.xy / 1.5);
+            int tt = int(floor(uTime * 24.0));
+            vec3 n = vec3(pixelNoise(cell, tt, 1), pixelNoise(cell, tt, 2), pixelNoise(cell, tt, 3)) - 0.5;
+            float nl = pixelNoise(cell, tt, 4) - 0.5;
+            // eye noise only in strong moments; not with frame generation on: drawn here it is in the copy without the HUD,
+            // and the generated frames slid it with the world (a noise pattern drawn by the Java part over that copy did not
+            // look like this one: the night steps after this point thin it out to sparse specks)
+            c += (vec3(nl) * 0.7 + n * 0.5) * 0.03 * m * (1.0 + 0.6 * centre) * stress * (1.0 - uOcFrameGen.x);
+        }
+    }
+
+    // 7b3. dusk: right after sunset the sky above the horizon still glows (afterglow), more on the sun side -
+    //      Viewpoint gave a navy darker than the ground lit by the dusk (bright trees on a black sky)
+    if (isSky && abs(determinant(uPlainViewProjection)) > 1e-12) {
+        // (down to ~-10 deg of sun; a quarter of an hour after sunset Viewpoint's sky was already black, darker than the ground)
+        // (by the true sun: uSkySun is the moon from -6 deg, so dawn lit up with the moonrise, over an hour too early, and
+        //  dropped when the disc changed back; at dusk it depended on the phase)
+        float civil = smoothstep(0.06, 0.0, uSunTrue.y) * smoothstep(-0.2, -0.04, uSunTrue.y);
+        if (civil > 0.0) {
+            vec3 rayT = viewRay(vUv);
+            float side = 0.5 + 0.5 * dot(normalize(rayT.xz + vec2(1e-5)), normalize(uSunTrue.xz + vec2(1e-5)));
+            float band = exp(-abs(rayT.y) * 4.0);                       // (fades below the horizon too - view from high up)
+            // (warm on both sides: the side away from the sun was a white-blue band over the horizon)
+            c += mix(vec3(0.14, 0.12, 0.11), vec3(0.22, 0.15, 0.10), side) * band * civil
+               * (1.0 - 0.7 * clamp(uOvercast, 0.0, 1.0)) * (1.0 - rain);
+        }
+    }
+
+    vec3 mwAdd = vec3(0.0), mwScr = vec3(0.0);   // the Milky Way as added here and as it should reach the screen (step 10)
+    float skyT = 1.0, skyStarsK = 0.0;           // how clear the sky is in front of the stars (oc_sky); night sky strength
+    // 7c. night sky: the Milky Way and dense stars (after the apocalypse there are no city lights); hides behind clouds,
+    //     in rain, fog and at dusk
+    if (isSky && OPTION_OC_STARS > 0.0 && uAdapted > 0.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
+        float scotS = skyL > 0.0 ? 1.0 - smoothstep(0.2, 0.45, skyL) : 1.0 - smoothstep(-2.5, 0.0, log(uAdapted) / log(10.0));
+        // Viewpoint's cloud cover in autumn stays ~0.4 even in fair weather (cumulus with gaps), so the whole sky
+        // fades out only at full overcast; in rain and under full True Weathers cloud there are no stars at all
+        // (Viewpoint's sky lags behind TW weather; dots appeared at 0.55 precipitation)
+        float clear = (1.0 - smoothstep(0.5, 0.9, uOvercast)) * (1.0 - smoothstep(0.1, 0.35, rain)) * (1.0 - ocHaze())
+                    * (1.0 - smoothstep(0.6, 0.9, uTWActive * uTWCloud));
+        // single clouds of Viewpoint's sky: at night a cloud is darker than the clear sky beside it at the same height
+        // (oc_sky compares them at a quarter resolution). The stars and the band fade with how much the cloud covers,
+        // smoothed over ~20 px: one mask for the band's glow, its grain and the stars, so no sharp wedge with stars left
+        // on it. A cloud much brighter than the clear sky (lit from below) hides them too.
+        vec2 to = 1.5 / vec2(textureSize(uOcSky, 0));
+        vec4 sk = texture(uOcSky, vUv);
+        vec2 m = sk.ba + texture(uOcSky, vUv + to).ba + texture(uOcSky, vUv - to).ba
+               + texture(uOcSky, vUv + vec2(to.x, -to.y)).ba + texture(uOcSky, vUv + vec2(-to.x, to.y)).ba;
+        float ratio = m.y > 0.02 ? m.x / m.y : 1.0;
+        skyT = smoothstep(0.35, 0.85, ratio) * (1.0 - smoothstep(1.5, 2.5, ratio));
+        // (none below ground: a cellar in the rain at night once showed an arc of single white points for one frame)
+        float k = OPTION_OC_STARS * scotS * clear * skyT * (1.0 - under);
+        skyStarsK = OPTION_OC_STARS * scotS * clear * (1.0 - under);
+        if (k > 0.001) {
+            vec2 px = 1.0 / uResolution;
+            vec3 n1 = texture(uColor, vUv + vec2(px.x * 2.0, 0.0)).rgb, n2 = texture(uColor, vUv - vec2(px.x * 2.0, 0.0)).rgb;
+            vec3 n3 = texture(uColor, vUv + vec2(0.0, px.y * 2.0)).rgb, n4 = texture(uColor, vUv - vec2(0.0, px.y * 2.0)).rgb;
+            vec3 around = 0.25 * (n1 + n2 + n3 + n4);
+            vec3 brightest = max(max(n1, n2), max(n3, n4));
+            k *= 1.0 - smoothstep(0.08, 0.25, dot(around, LUMA));      // not on clouds and afterglow
+            vec3 ray = viewRay(vUv);
+            vec3 e = transpose(uStarFrame) * ray;                     // as in Viewpoint: the star sky
+            float horizon = smoothstep(-0.02, 0.2, ray.y);
+            // air near the horizon dims the band like starlight (0.25 magnitude per air mass, Kasten-Young air mass):
+            // at 15 deg about half of the zenith, at 5 deg a fifth - the bright core low in the south stays, it does not
+            // stand on the horizon as a column cut off at the bottom; right at the horizon none (no "fireflies")
+            float altD = degrees(asin(clamp(ray.y, 0.0, 1.0)));
+            float airMass = 1.0 / (max(ray.y, 0.0) + 0.50572 * pow(altD + 6.07995, -1.6364));
+            float extinction = pow(10.0, -0.1 * (airMass - 1.0)) * smoothstep(0.0, 0.05, ray.y);
+            if (dot(e, e) > 0.25) {
+                float grain = starDust(normalize(e), sk.g, length(fwidth(ray))) * (0.35 + 0.65 * sk.g);
+                mwAdd = MW_TINT * grain * 0.25 * k * extinction;
+                c += mwAdd;
+                mwScr = MW_TINT * (grain * MW_GRAIN_SCREEN + sk.r * MW_GLOW_SCREEN) * k * extinction;
+            }
+            // the brightest catalogue stars after TAA (steady when the camera moves); fainter ones are drawn by Viewpoint - those
+            // a little clearer: a point brighter than its surroundings gets more sparkle
+            if (dot(e, e) > 0.25) c += brightStars(normalize(e), length(fwidth(ray))) * k * smoothstep(-0.01, 0.12, ray.y);
+            // only a point brighter than EVERY neighbour (a star); the sky right next to a dark tree is brighter
+            // only on the tree's side - with the neighbours' mean it got sparkle and trees on the horizon had a white outline
+            c += max(src.rgb - brightest, 0.0) * 2.5 * k * horizon * (1.0 - smoothstep(0.1, 0.4, skyEdge(vUv)));
+        }
+    }
+
+    // 7c2. Viewpoint draws stars through clouds in rain and under full True Weathers cloud too (its sky
+    //      lags behind TW weather): a point brighter than each of its 4 neighbours (2 px) is dimmed to their level - stars
+    //      disappear, vertical rain streaks (the neighbour above and below also bright) stay (17-24 dots in rain before)
+    if (isSky) {
+        float overcastK = max(max(smoothstep(0.1, 0.4, rain), smoothstep(0.6, 0.9, uTWActive * uTWCloud)),
+                              smoothstep(0.6, 0.95, uOvercast)) * smoothstep(0.3, 0.7, uNight);
+        // ...and on a single cloud of Viewpoint's sky as much as the cloud covers (the same mask as the band in 7c):
+        // stars that stayed on a cloud in front of the Milky Way gave its edge away
+        overcastK = max(overcastK, (1.0 - skyT) * min(skyStarsK, 1.0));
+        if (overcastK > 0.001) {
+            vec2 px2 = 2.0 / uResolution;
+            float Lb = max(max(dot(texture(uColor, vUv + vec2(px2.x, 0.0)).rgb, LUMA), dot(texture(uColor, vUv - vec2(px2.x, 0.0)).rgb, LUMA)),
+                           max(dot(texture(uColor, vUv + vec2(0.0, px2.y)).rgb, LUMA), dot(texture(uColor, vUv - vec2(0.0, px2.y)).rgb, LUMA)));
+            float Ls = dot(max(src.rgb, 0.0), LUMA);
+            if (Ls > Lb * 1.05) c *= mix(1.0, Lb * 1.05 / Ls, overcastK);
+        }
+    }
+
+    // 7e. lightning: for a fraction of a second the world in cold, white light from the sky - outdoors all the way to the
+    //     horizon (trees and roofs black against a lit sky, clouds brighten from inside), in a building only what is seen
+    //     through a window and a touch of light reflected inside. The light depends on surface colour (albedo buffer), so a
+    //     white wall flashes more than dark grass; Viewpoint's far world (no albedo) stays a silhouette.
+    {
+        // Viewpoint's lightning (the flash its clouds light up with) and True Weathers' when it runs: the larger, so one
+        // strike seen by both flashes once
+        float flash = clamp(max(uTWActive * uTWFlash, uOcWeather.w), 0.0, 1.5) * OPTION_OC_LIGHTNING;
+        if (flash > 0.001) {
+            vec3 fc = vec3(0.78, 0.84, 1.0);
+            if (isSky) {
+                // the sky flashes the most - by night; the day sky is already bright, and the night's flash on it burnt
+                // 63 % of the sky to white (122 -> 196 at the peak of a strike): with the sun over ~11 degrees up a
+                // quarter of it, the full flash once the sun is down (by the sun's height: in a storm uNight is still
+                // only 0.35-0.5 at 21:30). A soft shoulder above 0.8, channel by channel, then lifts the brightest parts
+                // towards white without clipping them (the night's sky still turns nearly white); never darker than
+                // before the flash.
+                float sunUpF = dot(uSunTrue, uSunTrue) > 0.25 ? smoothstep(0.0, 0.2, uSunTrue.y) : 0.0;
+                // The whole sky flashes alike, as the grey overcast sky did. A weight by each pixel's saturation (less on
+                // a clear blue sky) took Viewpoint's orange storm clouds at night for clear sky: they got 0.45 of the flash
+                // against 1.05 round them and stayed as lilac patches on a white sky at the peak of a strike. Lightning
+                // comes only with a thunderstorm, under an overcast sky; a weight by the cloud cover instead lagged
+                // behind the storm and weakened the night's flash by a fifth.
+                vec3 skyF = c + fc * flash * 1.05 * mix(1.0, 0.25, sunUpF);
+                skyF = mix(skyF, 0.8 + 0.2 * (1.0 - exp((0.8 - skyF) / 0.2)), step(0.8, skyF));
+                c = max(c, skyF);
+            } else {
+                vec3 alF = texture(uAlbedo, vUv).rgb;
+                alF = mix(alF, vec3(dot(alF, LUMA)), 0.35);                 // colours pale in the flash
+                float open = mix(1.0, 0.12, pixIn);                         // inside only the reflection through windows
+                float reach = 1.0 - 0.5 * smoothstep(60.0, 300.0, dist);    // weaker far away (rain in between)
+                // volume: light from the sky from one side (a different direction with each flash) - without it everything
+                // brightened evenly, like a flat illustration. Normal from the neighbours' depth (the side with the smaller step).
+                float shadeF = 0.6;
+                if (z < 1.0) {
+                    vec2 pxF = 1.0 / uResolution;
+                    vec3 pF = scenePos(vUv, z);
+                    float zl = texture(uDepth, vUv - vec2(pxF.x, 0.0)).r, zr = texture(uDepth, vUv + vec2(pxF.x, 0.0)).r;
+                    float zd = texture(uDepth, vUv - vec2(0.0, pxF.y)).r, zt = texture(uDepth, vUv + vec2(0.0, pxF.y)).r;
+                    vec3 ax = abs(zr - z) < abs(z - zl) ? scenePos(vUv + vec2(pxF.x, 0.0), zr) - pF : pF - scenePos(vUv - vec2(pxF.x, 0.0), zl);
+                    vec3 ay = abs(zt - z) < abs(z - zd) ? scenePos(vUv + vec2(0.0, pxF.y), zt) - pF : pF - scenePos(vUv - vec2(0.0, pxF.y), zd);
+                    vec3 nF = normalize(cross(ax, ay));
+                    vec4 eF = gInv * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
+                    if (dot(nF, eF.xyz / eF.w - pF) < 0.0) nF = -nF;
+                    float az = fract(sin(floor(uTime * 0.5) * 12.9898) * 43758.5453) * 6.2831853;
+                    vec3 L = normalize(vec3(cos(az), 1.3, sin(az)));
+                    shadeF = 0.08 + 0.92 * max(dot(nF, L), 0.0);                    // hard: the side away from the flash is dark
+                }
+                vec3 addF = alF * fc * 0.45 * flash * open * reach * shadeF;
+                c += addF;
+                cLit += addF;                                               // (a lit room too, 7g3)
+            }
+        }
+    }
+
+    // 7d. colour in the gloom and no purple (at the end, after the night and cool tints that added blue):
+    //     dark parts must not be strongly saturated (Viewpoint's dusk tinted the road ultramarine), and pure
+    //     purple/magenta (red and blue above green) goes to grey - skin and fences do not turn pink
+    {
+        float Lk = dot(c, LUMA);
+        float lampK = max(smoothstep(0.55, 0.95, Lk), lampLit);
+        float mxk = max(c.r, max(c.g, c.b)), mnk = min(c.r, min(c.g, c.b));
+        float satk = (mxk - mnk) / max(mxk, 1e-4);
+        // by day dark colours stay colours (the red wall of a barn in shade must not be black-grey)
+        float satMax = mix(mix(0.3, 0.6, day), 1.0, max(smoothstep(0.06, 0.3, Lk), lampK));
+        // outside full day, blue in the midtones too (Viewpoint's dusk: a cornflower shirt, an ultramarine road)
+        float blueK = smoothstep(0.02, 0.12, c.b - max(c.r, c.g)) * (1.0 - day) * (1.0 - lampK);
+        satMax = mix(satMax, min(satMax, 0.3), blueK);
+        // in flashlight light at night colours do not turn sour (yellow grass, lime bushes in the beam)
+        // (the player's screen boosts the saturation of dark tones; in a room with lamps the limit is higher - the wooden ceiling went grey)
+        satMax = mix(satMax, min(satMax, mix(0.45, 0.68, pixIn)), lampK * (1.0 - day));
+        if (satk > satMax) c = vec3(Lk) + (c - vec3(Lk)) * (satMax / satk);
+        c.g += max(min(c.r, c.b) - c.g, 0.0);
+        // snow (bright, weakly saturated surfaces in snowfall) without lilac blue: blue at most
+        // 1.3 x red
+        if (!isSky) {
+            float snowK = clamp(max(uSnowStrength, uTWActive * uTWSnow), 0.0, 1.0) * smoothstep(0.12, 0.35, dot(c, LUMA));
+            c.b = mix(c.b, min(c.b, max(c.r, c.g) * 1.3), snowK);
+        }
+        // sky with a low sun: gaps between clouds went lilac pink (red above green,
+        // blue almost as green). Red comes down to the rest - a warm grey remains; orange and gold
+        // (blue clearly below green) unchanged. Raising green gave a dirty olive.
+        // (with red cut down to green a sunset over the river came out olive yellow - sun and clouds G >= R;
+        //  now the pink goes to salmon orange: blue down to 0.8 of green, red at most
+        //  1.25 x the rest, so the warmth stays and there is no lilac pink)
+        if (isSky) {
+            // (only where red dominates - ordinary blue sky, blue above green, unchanged)
+            float pink = smoothstep(0.82, 0.97, c.b / max(c.g, 1e-4)) * smoothstep(1.0, 1.12, c.r / max(max(c.g, c.b), 1e-4));
+            c.b = mix(c.b, min(c.b, c.g * 0.8), 0.85 * pink);
+            c.r = mix(c.r, min(c.r, max(c.g, c.b) * 1.25), 0.85 * pink);
+        }
+    }
+
+    // 7f. drops on the lens in the rain (outdoors), each different: different sizes, some hang and only tremble, some
+    //     run down after a moment - slowly or fast, leaving a thin wet trail. A drop is a small lens: the image in it is
+    //     inverted and shifted (with this pixel's colour correction), an uneven edge darker at the bottom, a small glint.
+    //     When drops overlap they merge into one (in every pixel only the nearest drop is drawn, so
+    //     overlapping circles form one bigger patch of water, not two lenses on top of each other).
+    //     Not with frame generation on: in the generated frames they slid with the world. The Java part then draws the same
+    //     drops over the copy without the HUD (FrameGenOverlayLogic); keep the two in step.
+    //     Under a roof outdoors (a porch, a gazebo: not a room, so not "inside") the lens stays dry: Viewpoint's eye
+    //     openness is 1 under open sky, 0.8 under a roof, 0.5 in a room (0 or less: not known yet, drops as before).
+    //     Water only: True Weathers' storm strength also runs in snow (a blizzard is a storm), and through it drops ran
+    //     down the view in snow and blizzards. Its part counts only by the share of rain in True Weathers' precipitation,
+    //     so a thunderstorm keeps its drops, wet snow gets fewer and dry snow none.
+    float lensOpen = uEyeSky > 0.0 ? smoothstep(0.82, 0.95, uEyeSky) : 1.0;
+    float wetShare = uTWRain / max(uTWRain + uTWSnow, 1e-3);
+    float lensRain = clamp(max(uRainStrength, uTWActive * max(uTWRain, uTWStorm * wetShare)), 0.0, 1.0);
+    if (OPTION_OC_LENS_DROPS > 0.0 && lensRain > 0.05 && inside < 0.5 && lensOpen > 0.5 && uOcFrameGen.x < 0.5) {
+        const float CELL = 110.0;
+        vec2 fp = gl_FragCoord.xy;
+        vec2 cid = floor(fp / CELL);
+        float scale = uResolution.y / 1440.0;
+        vec3 ratio = c / max(src.rgb, vec3(1e-3));                         // colour correction at this spot
+        float bestD = 1.0, bestFade = 0.0, bestR = 1.0;
+        vec2 bestDv = vec2(0.0);
+        float trailA = 0.0, trailDx = 0.0;
+        for (int oy = 0; oy <= 4; oy++)                                   // drops from higher cells could have run down to here
+            for (int ox = -1; ox <= 1; ox++) {
+                ivec2 id = ivec2(cid) + ivec2(ox, oy);
+                float life = mix(5.0, 12.0, pixelNoise(id, 0, 20));
+                float tt = uTime / life + pixelNoise(id, 0, 21);
+                int gen = int(floor(tt));
+                float age = fract(tt);
+                if (pixelNoise(id, gen, 22) > lensRain * (1.0 - inside) * 0.7 * OPTION_OC_LENS_DROPS * lensOpen) continue;
+                vec2 start = (vec2(id) + 0.15 + 0.7 * vec2(pixelNoise(id, gen, 23), pixelNoise(id, gen, 24))) * CELL;
+                float r = mix(4.0, 16.0, pow(pixelNoise(id, gen, 26), 1.5)) * scale;
+                // behaviour: how long it hangs (0-80% of its life), then runs down at a speed from 0 to ~4 cells, heavier ones faster
+                float stick = 0.8 * pixelNoise(id, gen, 28);
+                float speed = pixelNoise(id, gen, 25);
+                speed = speed * speed * 4.0 * CELL * (0.6 + 0.6 * r / (16.0 * scale));
+                float run = max(age - stick, 0.0) / max(1.0 - stick, 0.05);
+                float fall = speed * run * run;
+                float wob = sin(age * 23.0 + pixelNoise(id, gen, 29) * 6.28) * min(fall, 6.0) * 0.4;   // runs down in a zigzag
+                vec2 ctr = start + vec2(wob, -fall);
+                float fade = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.8, 1.0, age));
+                // wet trail behind a running drop: a thin strip from the start point to the drop (the strongest wins)
+                if (fall > r) {
+                    float w = 0.35 * r;
+                    float along = clamp((fp.y - ctr.y) / max(start.y - ctr.y, 1e-3), 0.0, 1.0);
+                    float dx = fp.x - mix(ctr.x, start.x, along);
+                    if (fp.y > ctr.y && fp.y < start.y && abs(dx) < w) {
+                        float a = 0.35 * fade * (1.0 - along) * (1.0 - abs(dx) / w);
+                        if (a > trailA) { trailA = a; trailDx = dx; }
+                    }
+                }
+                vec2 dv = (fp - ctr) / r;
+                dv.y *= 0.85;
+                float ang = atan(dv.y, dv.x), seed = pixelNoise(id, gen, 27) * 6.2831853;
+                float d2 = dot(dv, dv) * (1.0 + 0.16 * sin(ang * 3.0 + seed) + 0.08 * sin(ang * 5.0 - seed));
+                if (d2 < bestD) { bestD = d2; bestDv = dv; bestR = r; bestFade = fade; }
+            }
+        if (trailA > 0.0) {
+            vec3 trail = texture(uColor, vUv + vec2(trailDx * 1.5, 0.0) / uResolution).rgb * ratio;
+            c = mix(c, trail * 0.96, trailA);
+        }
+        if (bestD < 1.0) {
+            vec3 seen = texture(uColor, vUv - bestDv * bestR * 5.0 / uResolution).rgb * ratio;
+            seen *= mix(1.0, 0.72, smoothstep(0.5, 1.0, bestD) * smoothstep(0.2, -0.6, bestDv.y));   // darker bottom
+            seen += vec3(0.08) * smoothstep(0.18, 0.0, length(bestDv - vec2(-0.3, 0.45)));            // glint
+            c = mix(c, seen, 0.75 * bestFade);
+        }
+        // (no trickle from the hair any more: a big drop running down from the top edge every 40-90 s of rain read as a
+        //  stripe across the top of the screen, not as water on the lens)
+    }
+
+    // 7g. floor of the night (and of shade by day) outdoors - at the end, after all the night steps (steps 7b and 7d pulled the picture further down to ~25%).
+    //      The night steps multiply together: at new moon (Viewpoint's eye ~1e-4.4) ~4% of Viewpoint's picture remained, and
+    //      the world and the light of windows vanished into black. That contradicts the premise of
+    //      6. that it is never darker than ~40%. Now it is a hard floor outdoors at night. Bright points (windows, lamps,
+    //      street lamps) stay almost undarkened and in Viewpoint's colour, smoothly with brightness, without a threshold that would flicker.
+    if (!isSky) {
+        float nightK = (1.0 - day) * (1.0 - pixIn) * (1.0 - underP);
+        float Lsrc = dot(max(src.rgb, 0.0), LUMA), Lnow = dot(c, LUMA);
+        float bright = smoothstep(0.1, 0.45, Lsrc);                       // light in Viewpoint's picture
+        // (seen from a dark room the whole outdoors is bright in Viewpoint's picture, its eye being adapted to the room:
+        //  there only lamp light counts as a bright point, see outFromIn at the lamp mask)
+        bright *= mix(1.0, lampLit, outFromIn);
+        // without the moon (Viewpoint's eye ~1e-4.4; with the moon ~1e-3.3) the floor is higher: at 40% most of the frame fell
+        // below the screen's black threshold (~17/255) and only the lights were visible; with the moon unchanged
+        // "without the moon" from the moon in the sky (phase brightness x height above the horizon x clouds) with a dark sky, not
+        // from Viewpoint's eye: the eye changed with the camera pitch (the night radius switched) and lagged at dusk
+        // (from the moon in the sky when it is known: a quarter moon that is up is a moonlit night, a crescent gives a little,
+        //  a moon below the horizon none, whatever the phase)
+        float moonless;
+        if (moonGeo >= 0.0) {
+            moonless = 1.0 - smoothstep(0.06, 0.25, moonGeo);
+        } else if (skyL > 0.0) {
+            float moonUp = clamp(uMoonLight, 0.0, 1.0) * smoothstep(-0.03, 0.12, uSkyMoon.y) * (1.0 - 0.8 * clamp(uOvercast, 0.0, 1.0));
+            moonless = (1.0 - smoothstep(0.012, 0.035, moonUp)) * (1.0 - smoothstep(0.14, 0.19, skyL));
+        } else {
+            moonless = uAdapted > 0.0 ? smoothstep(-3.5, -4.3, log(uAdapted) / log(10.0)) : 0.0;
+        }
+        // radius of the sight round the character in total darkness (option; moonless and no mains power, not rain under a
+        // moon and not a town with power, away from its lamps)
+        float sightW = moonless * (1.0 - clamp(uOcGridPower, 0.0, 1.0));
+        float darkSight = mix(1.0, float(OPTION_OC_DARK_SIGHT) * LOOK_SIGHT_K, sightW);
+        // in rain the moon is not visible, but Viewpoint's eye stays as with the moon: the near ground fell to ~40% of
+        // Viewpoint, 97% of the frame below screen black (rain at 23:00); rain counts as a moonless night
+        // (fully only for the near ground: the full floor everywhere gave a grey soup without black, and half of it
+        // everywhere - a black near ground; from ~10 m to ~30 m the weight falls to half)
+        // snow the same: falling snow under clouds, the moon is not visible (night in snow: near ground 6 against 9 in Viewpoint)
+        float fall = max(rain, clamp(max(uSnowStrength, uTWActive * uTWSnow), 0.0, 1.0));
+        float moonlessSky = moonless;     // the moon in the sky alone, before rain and snow count as moonless
+        moonless = max(moonless, smoothstep(0.2, 0.6, fall) * mix(1.0, 0.5, smoothstep(10.0, 30.0, distEye)));
+        // floor for the near ground; the distance (from ~8 m) may go lower, to half the floor at ~40 m, otherwise the floor
+        // cancelled "the night does not reach far" (7a) and at night the distance came out brighter than the near ground
+        // (0-10 m 13, 25 m and beyond 21-27). Bright points (windows, lamps) unchanged.
+        // Design of the night: without the moon (wilderness, a town without power) almost total darkness - only a small
+        // radius round the character is visible and barely outlines further away, so you can walk and see a wall, but fighting and
+        // looting are almost impossible; with the moon it is light, but dim. The moonless floor used to be 0.8 over the whole
+        // near ground (before step 9 stopped eating the shadows on screen) - a moonless night was brighter than a night
+        // with the moon. Now: up to ~3 m from the character (horizontally - a wall right next to it visible over its full height)
+        // floor 0.65, falling up to ~8 m, beyond that 0.12 (faint outlines); without the
+        // player's position (without this mod's Java part) from the camera.
+        // In rain and snow (they count as a moonless night) 0.8 near the character under the moon: Viewpoint's eye stays as
+        // with the moon, and a fence right in front of it had 4/255. Not when the sky itself is moonless (moonlessSky):
+        // there rain and snow keep the moonless night's own floor (floorDry below: 0.4 near the character with mains
+        // power, the circle round the feet without). The rain's floor dates from when the moonless floor was 0.8 too; once
+        // the dry moonless night became dark it made a moonless night in rain or snow up to twice as bright round the
+        // player as a clear one, against step 6's "the night under clouds is darker" (new moon, power on, the field:
+        // ground 5.0 clear, 7.5 in a downpour, while Viewpoint's own picture went 15.3 -> 12.6; now 3.8). It came in from
+        // rain 0.2 on, so under a street lamp light rain had step 7j's dimming without it and came out darker than rain
+        // and a downpour (the lamp's pool against Viewpoint 0.54 clear, 0.39 light rain, 0.56 rain, 0.57 downpour; now
+        // 0.39 in all three, the lamps themselves unchanged).
+        // With the moon 0.75 near the character, 0.5 further - it was 0.4 everywhere and a night with the moon came out darker
+        // near the character than a moonless night (7.3 against 10.2 on screen).
+        // Camera sweep: full moon and new moon almost equal near the character (screen 14-15 against 10-12) - without
+        // the moon 0.4 near the character (screen 6-8), with the moon 0.95 near the character and 0.6/0.55 further (screen 17-19).
+        bool hasP = uOcPlayer.w > 0.5 && z < 1.0;
+        float distP = hasP ? length((scenePos(vUv, z) - uOcPlayer.xyz).xz) : dist;
+        // (in first person 2-6 m covered barely the ground under the feet: a fence in front of the character 4/255)
+        // (Cat's Eyes: Viewpoint handles this trait itself - at night outdoors its picture x4, in a building +19%; our floors follow
+        //  its picture, so there is no separate boost: with one the night with the trait came out brighter than in Viewpoint)
+        float nearR = 1.0 - (hasP ? smoothstep(3.0, 8.0, distP) : smoothstep(2.5, 7.0, distP));
+        // how much the moon in the sky lights the ground beyond the near ground: the moonlit floor followed Viewpoint's picture,
+        // whose eye brings every moonlit night to about the same brightness, so a first quarter came out as bright as a full
+        // moon (10-20 m: 8.9/255 both). Now by the moon in the sky (lit share x height x clouds): full 1, gibbous ~0.8,
+        // quarter ~0.43, a crescent ~0.3 (it meets the moonless floor), so on screen 10-20 m away ~9 at full moon, ~6.5 at
+        // gibbous, ~4 at a quarter, ~3 at a crescent; near the character (up to ~3 m) unchanged.
+        float moonK = moonGeo >= 0.0 ? 0.3 + 0.7 * pow(clamp((moonGeo - 0.2) / 0.8, 0.0, 1.0), 1.8) : 1.0;
+        float floorMoon = mix(0.6 * moonK, 0.95, nearR) * mix(1.0, 0.55, smoothstep(8.0, 40.0, distEye));
+        float nearD = 1.0 - (hasP ? smoothstep(3.0 * darkSight, 8.0 * darkSight, distP) : smoothstep(2.5 * darkSight, 7.0 * darkSight, distP));
+        // the sight radius itself (moonless, no power, with the player's position): since the game's contrast is applied at the
+        // end of this pass (Viewpoint 0.1.7) the screen gets this floor as it is, no longer over a flat grey of ~17/255, and 0.4
+        // flat to 1.5 m gave ~7/255 at the feet and ~3/255 a few metres away: no feet, no ground. Now a small circle that fades
+        // from the feet: Viewpoint's own picture under them (to 0.5 m), ~0.65 at 2 m, the night's floor at the edge (8 m x
+        // darkSight). Viewpoint gives ~13/255 there on a new moon (not ~18: with 0.65 under the feet the screen got 7 at the
+        // feet and 4 at 2 m), so on screen ~11 at the feet, ~8 at 2 m, ~2 at 4 m and beyond (default 0.5).
+        // The middle and the fade of the circle are set per look (LOOK_CIRCLE, LOOK_SOFT in lib/oc_look.glsl). Default had
+        // Viewpoint's own picture in the middle and an even fade, which falls mostly in the outer half, where the screen's
+        // black cut it off in a rim at ~3 m (measured on 1 December 2026, new moon, eyes looking down: screen 15 at 1 m,
+        // 11 at 2 m, 5 at 3 m, then black): the ground round the player looked as if the dark did not reach it.
+        // Default and Silent County
+        // now take 0.7 in the middle and fade evenly in the steps the eye sees (log brightness): screen ~10 at 1 m, ~6 at
+        // 2 m, black from ~2.75 m, every quarter metre 12-21 % darker than the one before, no rim. Kinder Nights and
+        // Blackout keep the even fade.
+        // On dark grass, walking, that was too little: the player saw no circle at all (2 December 2026, new moon, no power;
+        // measured at that spot, the same since 1 December: screen ~8 at the feet looking down, but looking ahead 7 at 1 m,
+        // 4.5 at 1.6 m, 3 at 2 m, Viewpoint 11-13 - the ground a step or two ahead, the one seen while walking, was black).
+        // Default and Silent County keep the middle up to 1 m from the feet (LOOK_CIRCLE_IN; it started to fade at 0.5 m)
+        // and fade from there to the same edge: the feet as before, a quarter brighter 1-3 m ahead, black from ~3 m.
+        float nearS = hasP ? 1.0 - smoothstep(LOOK_CIRCLE_IN, 8.0 * darkSight, distP) : nearD;
+        float edgeS = 0.12 * LOOK_FLOOR_K;
+        float circleS = mix(mix(edgeS, LOOK_CIRCLE_K, nearS), edgeS * pow(max(LOOK_CIRCLE_K / edgeS, 1.0), nearS), LOOK_SOFT);
+        float floorDry = mix(mix(edgeS, 0.4, nearD), circleS, sightW);
+        float floorDark = mix(floorDry, mix(0.12 * LOOK_FLOOR_K, 0.8, nearD), smoothstep(0.2, 0.6, fall) * (1.0 - moonlessSky));
+        // the player's flashlight on far surfaces of a moonless night: the bright-point rule above sees picture brightness, so
+        // a beam still clearly above the night's background (Viewpoint: wall at 12 m well lit) fell to the floor for the dark,
+        // below screen black, and the beam seemed to end at ~8 m. Only ahead of the camera (the beam follows the view) and
+        // only while a flashlight is on: without one the picture does not change.
+        // Only within the beam's reach: Viewpoint's beam ends at ~13-15 m (measured 22.11: a wall at 15 m 6/255, at 18 m 0). The light ratio
+        // alone also passed far trees and houses that Viewpoint's adapted eye shows on a moonless night, so with the
+        // flashlight on the horizon ahead came up as a grey ghost "in fog" instead of staying as black as without it.
+        // The edge of the spot: the floor followed the pixel's own light only, so across the beam's edge it fell from 0.85 to
+        // the night's 0.12 within the last metre of light and the spot ended in a hard line into black, like a sticker on the
+        // ground. A faint spill (beamS) from the light on the ~0.6 m ring round the pixel (lamp mask above): just outside the
+        // spot up to ~0.3 of the beam's floor (~0.37 of Viewpoint against the night's 0.12), nothing half a metre further; the dark round the beam has no light on its ring.
+        // The beam's floor follows the beam's share of the pixel's light. Viewpoint draws a real flashlight's pattern - a
+        // bright hotspot, a darker ring, an outer ring and a soft edge. A threshold on the pixel's own light (the beam's 0.85
+        // above it, the night's 0.12 below) turned the darker ring into a black wedge inside the spot on a moonless night;
+        // the bridging that closed it (pairs of points round the pixel, both sides lit) also lifted upright grass, kerbs and
+        // bushes just past the spot's far edge to the beam's floor one blade at a time, so a ragged band of smeared shapes
+        // ran along the spot's far edge and on a wall the spot ended in a curved cut (the player's notes, 3 December 2026).
+        // On the darkest night (new moon, the moon under the horizon, wet concrete by Pile o' Crepe) the pairs, turned
+        // towards the screen's centre, drew jagged rays from the spot's far edge that met at the crosshair and moved with
+        // the camera, like a palm; inside them Viewpoint's own picture of the ground showed (its textures and the puddles'
+        // reflections), so they looked like grass reflected in the concrete. Viewpoint's picture has no rays, and with the
+        // bridging gone they are gone too (same frame, wet look on or off).
+        // Of light lightRatio times the night background, 1 - 1/lightRatio is the flashlight's: that part keeps the beam's
+        // floor, the rest the night's. The darker ring keeps the share of its own light (at 1.5x the night ~0.36 against the
+        // night's 0.12, no wedge), and past the spot the floor falls as Viewpoint's light falls, without a band or a cut.
+        // Not on the outdoors seen from a building (outFromIn): glass draws no depth, so behind a lit window pane the pixels
+        // are the trees outside, and the pane's light passed them as beam-lit ground - the yard came back in Viewpoint's
+        // full colour and brightness, as by day. The pane and its frame are indoors and keep their light.
+        float beamK = 0.0, beamS = 0.0;
+        if (uOcFlashlight > 0.5 && z < 1.0 && moonless > 0.001) {
+            vec4 eN = gInv * vec4(0.0, 0.0, -1.0, 1.0), eF = gInv * vec4(0.0, 0.0, 1.0, 1.0);
+            vec3 eyeB = eN.xyz / eN.w;
+            float ahead = dot(normalize(scenePos(vUv, z) - eyeB), normalize(eF.xyz / eF.w - eyeB));
+            float beamW = moonless * smoothstep(0.8, 0.88, ahead) * (1.0 - smoothstep(13.0, 18.0, distEye)) * (1.0 - outFromIn);
+            beamK = beamW * (1.0 - 1.0 / max(lightRatio, 1.0));
+            beamS = 0.35 * beamW * smoothstep(1.3, 2.3, ringRatio);
+        }
+        // (the flashlight's light under the night's far limit, see flashFar at the lamp mask; farDark reaches 1.2 with the
+        //  night sight distance at its full 1.0, and above 0.83 the floor's target went below zero)
+        float farLim = max(1.0 - farDark * flashFar, 0.0);
+        float floorK = mix(mix(floorMoon, floorDark, moonless), 0.85 * farLim, max(max(bright, beamK), beamS)) * nightK;
+        // pools of lamp light on a moonless night with mains power: street lamps and lit windows light the ground and walls
+        // round them, but only the lamp itself is a bright point - its pool sits at ~0.05-0.15 in Viewpoint's picture, below
+        // the bright-point rule, and the lamp mask misses it too (in picture / albedo units the pool ~ the rest of the night).
+        // Since the game's contrast is applied at the end of this pass (no flat 17/255 grey under the night any more) the pool
+        // fell to the night's floor of 0.12 like the dark between the lamps (estimated ~5/255 under a lamp, ~3/255 by its post).
+        // Lamp light is told by the colour of the lighting (Viewpoint's picture / albedo, confirmed on the ring round the
+        // pixel, as for the warmth below), which fades with the distance from the lamp: pool 2.15, asphalt by the post 1.86,
+        // further 1.56, grass outside the lamp 1.11. So the floor follows the light: 0.7 of Viewpoint in the pool, ~0.63 by
+        // the post, ~0.22 a lamp's reach away, the dark between lamps unchanged. Only with power at the player and the moon
+        // not up (a moonlit night has its own floor), outdoors at night, and not in the far distance (40-100 m: the far world
+        // without albedo has no lighting colour to trust).
+        // The colour alone depends on where the pool is seen from: Viewpoint's picture of the same ground under a lamp is
+        // less warm from further away (lighting r/b 2.4 from 2 m, 1.7 from 6 m, 1.2 from 12 m), so the pool kept 0.7 only
+        // round the player and the lamp-lit ground ahead lay dark until the player walked up to it (screen 28 at 2 m, 12 at
+        // 6 m, 6 at 12 m against Viewpoint's 47, 41, 35). Its strength against the night background does not change with
+        // the distance (2.2, 2.1, 2.0; the dark between lamps 0.9-1.2), so light clearly stronger than the night counts too.
+        vec3 ilW = max(src.rgb, 0.0) / max(texture(uAlbedo, vUv).rgb, vec3(0.04));
+        // Seen from a building (outFromIn) only the warm light counts, and the flashlight's own beam within its reach:
+        // Viewpoint draws the window pane lit by the room's lamps, so everything behind the glass is "stronger than the
+        // night" - the street and the trees behind a lit room's window came out grey at 0.7 of Viewpoint's picture while
+        // the open door beside it showed the black night. Nor where the flashlight lights the pane (paneBeam). (Grid power
+        // only, as the pools; poolK needs it below.)
+        // In rain and snow Viewpoint's mist lights the air, more the further away, so the far fields, trees and houses
+        // came out "clearly stronger than the night" too: on a moonless night with mains power they passed for lamp
+        // pools, kept 0.7 of Viewpoint's misty picture and stood as grey cut-outs where a clear night's distance is black
+        // (new moon, the field, the far band of the frame: 1.5 clear, 5.2 in a downpour, 5.3 in snow, against Viewpoint's
+        // own 12.3, 24.4, 24.1). The mist's light is cool (lighting r/b 0.06-0.53 where it passed, 5-95 %, light rain to
+        // a blizzard), lamp light is not (a lit front, a street lamp and its pool from 0.38 up; the pools' warm colour
+        // counts on its own above), so while rain or snow falls light counts by its strength only when it is not that
+        // cool. Now 2.3 in a downpour and in snow; lamp pools within 2 %, a lit front seen from 25 m 5 % less (the mist
+        // round it).
+        float rbW = min(ilW.r / max(ilW.b, 1e-4), ringRbW);
+        float notMist = mix(1.0, smoothstep(0.3, 0.5, rbW), smoothstep(0.02, 0.1, fall));
+        float poolK = max(smoothstep(1.3, 2.0, rbW), smoothstep(1.4, 1.9, lightRatio) * (1.0 - outFromIn * (1.0 - beamNear)) * notMist)
+            * smoothstep(0.015, 0.04, Lsrc) * (1.0 - paneBeam)
+            * smoothstep(0.3, 0.8, uNight) * clamp(uOcGridPower, 0.0, 1.0) * moonlessSky * (1.0 - smoothstep(40.0, 100.0, distEye));
+        floorK = max(floorK, 0.7 * farLim * poolK * nightK);
+        // by day outdoors the darkest shadows (screen values < ~0.12) stay at ~92% of Viewpoint: the mood
+        // (step 2) pulled them below screen black (~17/255) and the side of a fence facing the sun was a black silhouette
+        // (in passthrough 0-1% of the fence pixels below black, with us 15-18%). The vignette (step 8) takes another ~15% in the corners.
+        // Mid shade (~0.2) and brighter - unchanged.
+        float dayK = smoothstep(0.15, 0.6, day) * (1.0 - pixIn) * (1.0 - underP);
+        floorK = max(floorK, 0.92 * dayK * (1.0 - smoothstep(0.12, 0.35, Lsrc)));
+        // a room with the light on at night (from this mod's Java part: the share of the room's squares with game brightness >= 0.5 -
+        // a dark room ~0.07 from a lit doorway, a floor lamp alone ~0.4, a ceiling light 1): with only a floor lamp everything
+        // away from it was black (median 4 against 21 in Viewpoint), and in a lit room you must be able to
+        // function - in a building a floor of half of Viewpoint's picture (median 15 against 17). A room without light unchanged.
+        float roomLit = smoothstep(0.15, 0.3, texelFetch(uOcFrame, ivec2(1, 0), 0).b) * (1.0 - day) * pixIn * (1.0 - underP)
+                      * litLv;
+        floorK = max(floorK, 0.6 * roomLit);   // (0.6, together with a weaker step 9 in a lit room)
+        // a dark room at night (no light on in it, with power or without): steps 6 and 7 took ~96% of Viewpoint's picture and
+        // the screen was black - no character, no furniture. Like outdoors without the moon: a small radius round the
+        // character keeps the outlines of the character and the nearest furniture, further away almost black; what light from
+        // outside lights (a porch lamp through a window, the moon on a sill) keeps more, deep in the room it is still dark.
+        float nightIn = smoothstep(0.3, 0.8, uNight) * pixIn * (1.0 - underP);
+        // (light from outside counts near the character only: further in, a neighbouring room lit through its window came out
+        //  evenly lit to the far wall, and the far floor lifted the black of the whole room like a grey veil)
+        float winIn = 0.35 * smoothstep(0.08, 0.35, Lsrc) * (1.0 - 0.7 * smoothstep(3.0, 9.0, distP));
+        // (in a room a smaller radius than outdoors: with 3-8 m the whole room got the near floor, a grey veil over its black)
+        float nearIn = 1.0 - smoothstep(1.5, 4.5, distP);
+        // moonlight through windows and doors: Viewpoint's moonlit patches on the floor and walls (light clearly above the
+        // frame's night background) keep a share of its picture anywhere in the room, by the moon in the sky (none at new
+        // moon or with the moon down, ~0.24 at a quarter, 0.55 full): the eye adapts to the room, so without this a room by
+        // a window looked the same at every phase. The rest of the room stays dark.
+        float moonIn = 0.55 * smoothstep(0.08, 1.0, max(moonGeo, 0.0)) * smoothstep(1.4, 2.6, lightRatio) * (1.0 - lampLit);
+        // the air round Viewpoint's moon shafts: the shafts themselves keep their share above, but the faint light round
+        // them (the room near the window, lit by the shafts and the moonlit floor) fell below every threshold and the
+        // shafts hung in a black room. A faint glow by how much cool, bright light (moonlight, r/b below ~0.9; a
+        // flashlight's warm white does not count) lies within ~4-16 % of the screen height round the pixel, nearer
+        // counting more. It lifts what the night steps left, up to 4x and never above Viewpoint's own picture: by the
+        // window and next to a shaft a little light, mid-room a trace, a far wall nothing (a floor as a share of
+        // Viewpoint's picture did nothing there: the room already keeps ~0.45 of it, and on screen that is black).
+        // Not at new moon or with the moon down (moonGeo), not in a lit room, only within ~10 m of the player and only where the
+        // floor plan holds the point (the far world behind a window is unknown to it and stays night). From sunset on,
+        // not only deep in the night: the low moon of the evening is when the shafts come in through the windows.
+        float glowIn = 0.0;
+        // (not with the flashlight on: its spot on a grey-blue wall passed for cool light, and the room round the spot
+        //  lit up - the ring round the spot the room's look had just lost, full moon, bedroom: 38.9 -> 41.6 on screen)
+        // (and only with the player in the building: seen from outdoors, a house's roof that the plan holds as a room
+        //  took the moonlit sky beside it for a source and brightened, full moon, 6 squares away: 10.8 -> 11.6. "In the
+        //  building" comes from the floor plan at the player's feet (oc_frame, texel 1 g: five points 0.4 apart, on the
+        //  floor of the feet and the one just above, smoothed over ~0.5 s like the frame's "indoors"), not from the
+        //  frame's "indoors": that one follows the camera, and in a doorway it dropped as the player turned to the street -
+        //  the glow on the room at the frame's edge went out, to come back half a second after turning back (measured on
+        //  2 December 2026 in the Pile o' Crepe doorway, full moon: glow 0.20 -> 0 on screen facing the street, and 0.4 s
+        //  after a turn 0.24 below its steady 1.07; from the feet 0.24 facing the street, 0.01 after a turn))
+        float moonW = smoothstep(0.08, 1.0, max(moonGeo, 0.0)) * (1.0 - lampLit) * (1.0 - unknownPix)
+                    * (1.0 - smoothstep(7.0, 11.0, distP)) * (1.0 - day) * pixIn * (1.0 - underP)
+                    * (1.0 - step(0.5, uOcFlashlight)) * texelFetch(uOcFrame, ivec2(1, 0), 0).g;
+        if (moonW > 0.001) {
+            float acc = 0.0, wsum = 0.0;
+            float asp = uResolution.y / max(uResolution.x, 1.0);
+            for (int i = 0; i < 18; i++) {
+                int ring = i / 6;
+                float rG = ring == 0 ? 0.04 : ring == 1 ? 0.09 : 0.16;
+                float aG = 1.0472 * float(i % 6) + 0.5236 * float(ring);
+                vec3 q = max(texture(uColor, vUv + vec2(cos(aG) * asp, sin(aG)) * rG).rgb, 0.0);
+                float cool = 1.0 - smoothstep(0.75, 0.95, q.r / max(q.b, 1e-4));
+                float wG = ring == 0 ? 1.0 : ring == 1 ? 0.7 : 0.45;
+                acc += wG * smoothstep(0.03, 0.25, dot(q, LUMA)) * cool;
+                wsum += wG;
+            }
+            // (not the shafts and moonlit patches themselves, Viewpoint's picture above ~0.25: they keep their brightness;
+            //  their faint edges, 0.06-0.25, get part of the lift - measured on 2 December 2026 the shafts' width at half
+            //  height grew by 0-3 %, less than their own flicker between frames, ~10 %)
+            glowIn = moonW * min(2.5 * acc / wsum, 1.0) * (1.0 - smoothstep(0.06, 0.25, Lsrc));
+        }
+        float floorIn = max(max(mix(0.03, 0.45, nearIn), winIn), moonIn);
+        floorK = max(floorK, floorIn * nightIn);
+        if (Lnow < floorK * Lsrc) c = Lnow > 1e-6 ? c * (floorK * Lsrc / Lnow) : src.rgb * floorK;
+        if (glowIn > 0.001) {
+            float Lg = dot(c, LUMA);
+            float Lt = max(min(Lg * (1.0 + 3.0 * glowIn), 0.9 * Lsrc), Lg);
+            c *= Lg > 1e-6 ? Lt / Lg : 1.0;
+        }
+        // a brighter moon lights the night more, but less than Viewpoint's picture alone gives: from the first quarter
+        // (unchanged) a gentle curve down to 80% at full moon (gibbous ~87%), outdoors, lamps and lit windows unchanged
+        if (moonGeo > 0.5)
+            c *= 1.0 - 0.2 * pow(min(2.0 * moonGeo - 1.0, 1.0), 1.3) * nightK * (1.0 - moonless) * (1.0 - bright) * (1.0 - lampLit);
+        // pools of lamp light (warm in Viewpoint's picture: sodium street lamps, bulbs) keep their colour - in lamp light the eye
+        // sees with cones, so the "night without colour" steps (6b) do not quench it. The lamp mask (lampLit) does not catch a street
+        // lamp's pool on the ground (in picture/albedo units the pool ~ the rest of the night): r/b 1.87 in Viewpoint, 1.10 with us (grey).
+        // warmth from the colour of the lighting (Viewpoint's picture / albedo), not from pixel brightness: dark asphalt in the pool has
+        // the same light colour as the bright pavement next to it, and a brightness threshold made a warm/cold seam at the kerb.
+        // Under a street lamp: pool 2.15, asphalt by the post 1.86, further 1.56, dark grass outside the lamp 1.11
+        // (ilW: the lighting colour, computed for the lamp-pool floor above).
+        // only in Viewpoint's night (uNight): at sunset the sun also gives a warm light colour, and our dusk stays there
+        // without the very bright (a glowing lamp post, a bulb): those have the "bright points" rule above (0.6 * bright) - full
+        // warmth made the post flat orange along its whole length
+        // (the light on the ring round the pixel must be warm too - a red surface alone is not a lamp's pool, see the lamp mask)
+        float warmSrc = smoothstep(1.2, 1.7, min(ilW.r / max(ilW.b, 1e-4), ringRbW)) * smoothstep(0.02, 0.06, Lsrc) * smoothstep(0.3, 0.8, uNight)
+            * (1.0 - smoothstep(0.3, 0.55, Lsrc));
+        // fire (fireLit at the lamp mask): colour from Viewpoint at our brightness, like sodium street lamps. On grass the
+        // colour of torch lighting (picture / albedo without a floor) comes out ~0.8, below the street-lamp threshold 1.2-1.7, and
+        // the night steps (6b, 4, 7d) turned fire into white light: Viewpoint gave r/b 3.6, we 1.15
+        // the flashlight's own colour on a moonless night: the lamp mask (lampLit) needs strong light in absolute terms, so on a
+        // moonless night it caught only the beam's bright core, and the rest of the spot went through the night steps (5 night
+        // blue, 6b and 7b "the darkest parts lose colour") - the floor above gave its brightness back, but the colour stayed
+        // blue-grey: a cold spot with only a white newspaper in it warm (with the moon the spot is brighter, escapes those
+        // steps and stays warm white). Where the beam lights (and in its faint spill) Viewpoint's colour of the beam at our
+        // brightness, in proportion to the beam's light; saturation at most as 7d allows for lamp light outdoors (no lime
+        // bushes in the beam). Not in the spill: there Viewpoint's colour is the night's blue, a cold rim round the spot.
+        // Outside the beam, with the moon and without a flashlight nothing changes (beamK = 0).
+        float beamC = beamK * nightK;
+        if (beamC > 0.001) {
+            float Lb = dot(c, LUMA);
+            // (a dim beam is cold already in Viewpoint's picture: its night vision shifts light that is only ~2x the night
+            //  towards blue - penlight on asphalt r/b 0.69 - so the lighting colour, picture / surface colour, is replaced by
+            //  the warm white of a bright beam; the surface keeps its own colour)
+            vec3 ilB = max(src.rgb, 0.0) / max(texture(uAlbedo, vUv).rgb, vec3(0.04));
+            vec3 wb = clamp((vec3(1.0, 0.86, 0.68) / dot(vec3(1.0, 0.86, 0.68), LUMA)) / max(ilB / max(dot(ilB, LUMA), 1e-5), vec3(1e-3)), 0.5, 2.0);
+            vec3 cb = max(src.rgb, 0.0) * wb;
+            cb *= Lb / max(dot(cb, LUMA), 1e-5);
+            float mxb = max(cb.r, max(cb.g, cb.b)), mnb = min(cb.r, min(cb.g, cb.b));
+            float satb = (mxb - mnb) / max(mxb, 1e-5);
+            if (satb > 0.45) cb = vec3(Lb) + (cb - vec3(Lb)) * (0.45 / satb);
+            c = mix(c, cb, 0.9 * beamC);
+        }
+        // (and the lamp pools the floor above finds by their strength: seen from further away their light is less warm in
+        //  Viewpoint's picture, below the colour threshold, and the brighter ground came out grey)
+        c = mix(c, max(src.rgb, 0.0) * (dot(c, LUMA) / max(Lsrc, 1e-5)), max(max(0.6 * bright, 0.95 * max(warmSrc, poolK)), 0.9 * fireLit) * nightK);
+        // the torch is fire: its light is orange, not the pale yellow Viewpoint gives the game's neutral item light (r/b ~1.5 in
+        // Viewpoint, ~1.0 after the night steps - salmon grey on the road). The colour of the lighting is pulled towards the
+        // orange of a flame (surface colours stay: the light colour multiplies them), brightness unchanged.
+        {
+            vec3 fireCol = vec3(1.0, 0.62, 0.3) / dot(vec3(1.0, 0.62, 0.3), LUMA);
+            float kF = 0.9 * fireLit * nightK;
+            if (kF > 0.001) {
+                float Lf0 = dot(c, LUMA);
+                vec3 cf = c * fireCol;
+                cf *= Lf0 / max(dot(cf, LUMA), 1e-5);
+                c = mix(c, cf, kF);
+            }
+        }
+    }
+
+    // 7g1. far away in rain and fog at most a trace of colour, after every step that warms, saturates or gives back Viewpoint's
+    //      colour (7g does that for bright points): distant roofs and walls in a downpour glowed peach and orange against the
+    //      grey fog, and the far ground at the foot of the houses as a rusty line
+    {
+        float farWet = max(smoothstep(40.0, 160.0, dist), fogCover) * (1.0 - skyK) * clamp(max(rain, ocHaze()), 0.0, 1.0);
+        c = mix(c, vec3(dot(c, LUMA)), 0.8 * farWet);
+    }
+
+    // 7g2. Steady eyes (on by default; without it at noon the same places x1.36 / x0.71 when looking
+    //      up / down, with it x1.10 / x0.96): Viewpoint's eye corrects exposure within seconds for what
+    //      is in the frame (under a street lamp looking up x2.6-3.0; a room by day: a look
+    //      at the floor x1.41, at a window x0.91 - the same places on screen x1.28 / x0.90). We subtract
+    //      the difference from the ~6 s exposure memory (ocFrame, texel 1): a quick glance up or down does not change
+    //      the picture, while a longer look or entering a building still resets the eye, only slower. At most +-1 EV (as much
+    //      as Viewpoint's window gives in a building). In this pass a change of exposure acts roughly like its power 0.7.
+    //      Cost: after 12 s of looking at the sky the ground brightens slower than in Viewpoint (after 12 s 19 against 32/255),
+    //      under a street lamp the gain is moderate (x1.3 -> x1.1-1.2 when looking up).
+    float steadyK = 1.0;
+    if (OPTION_OC_STEADY_EYE > 0.0 && uExposure > 0.0) {
+        vec4 eyeV = texelFetch(uOcFrame, ivec2(1, 0), 0);
+        if (eyeV.a > 0.5) {
+            float dE = clamp(eyeV.r - log(uExposure) / log(10.0), -0.3, 0.3) * OPTION_OC_STEADY_EYE;
+            steadyK = pow(10.0, 0.7 * dE);
+            c *= steadyK;
+        }
+    }
+
+    // 7g3. a room with its lights on at night: lamp light, seen with the cones - as bright as the lamps make it, in their warm
+    //      evening white, not a darkened picture. Viewpoint 0.1.7 lights such a room evenly and its eye stays open as if the
+    //      room were dark (see roomLitN at the lamp mask), so every night step darkened it, and before 1 December
+    //      2026 this step pulled it down further (0.7 of the exposure and a power curve): the room looked as if the
+    //      screen had been dimmed
+    //      (a bedroom, screen mean 10 against Viewpoint's 60; only a white walk-in cooler under many lights stayed bright).
+    //      Now the room is the picture graded as by day (mood, colour, the lamps' warm white; cLit, after step 4) at
+    //      LOOK_ROOM_LIT of its brightness (lib/oc_look.glsl), with the same Steady eyes correction as the rest; the night
+    //      steps in between do not touch it. In a room the game counts as lit (this mod's Java part: uOcRoomLight), at
+    //      night; the outdoors behind its windows stays night. Without the Java part (uOcRoomLight 0) no change.
+    {
+        if (roomLitN > 0.001) {
+            vec3 cr = cLit * steadyK * LOOK_ROOM_LIT * vec3(1.06, 1.0, 0.88);
+            c = mix(c, cr, roomLitN);
+        }
+    }
+
+    // 7h. player brightness (slider in the options): like a monitor's gamma - shadows the most, highlights hardly at all, white
+    //     stays white. For screens on which dark scenes come out darker than intended.
+    if (OPTION_OC_BRIGHTNESS != 1.0) c = pow(max(c, 0.0), vec3(1.0 / OPTION_OC_BRIGHTNESS));
+
+#if OPTION_OC_LOOK != OPTION_OC_LOOK_DEFAULT
+    // 7i. the chosen look (option ocLook, values in lib/oc_look.glsl; Default skips this step). The day shifts fade out
+    //     as night falls, the night lift fades in.
+    //     (gone at night: a clear night's uNight is only ~0.64, so 1 - uNight left a third of Silent County's day fog and
+    //      greying over the night; unchanged up to uNight 0.35, dusk included)
+    {
+        float dayK = (1.0 - clamp(uNight, 0.0, 1.0)) * (1.0 - smoothstep(0.35, 0.65, uNight));
+        // a light fog in the distance (Silent County): an even medium from ~6 m away from the eyes (visual range
+        // LOOK_FOGR), so the character, the street and the nearest houses stay clear and the far world fades into grey;
+        // low over the horizon the sky takes the same fog, so the far world and the sky meet in one grey. Its light is
+        // Viewpoint's all-round light of the mist brought to the screen (as in the thick fog, step 1b2), so rain gives
+        // a darker fog; outdoors only, none below ground. Only in full daylight (fogDay: gone by uNight ~0.45 and with
+        // the sun low): at dawn and dusk Viewpoint's eye opens to the dark, the mist's light on the screen comes out
+        // bright, and the fog stood brighter than the sky (6:00 screen 3.5 -> 14, 19:45 a fog of ~90/255 under a sky of 34).
+        float fogDay = dayK * (1.0 - smoothstep(0.15, 0.45, uNight))
+                     * (dot(uSunTrue, uSunTrue) > 0.25 ? smoothstep(0.02, 0.3, normalize(uSunTrue).y) : 1.0);
+        if (LOOK_FOG > 0.0 && fogDay > 0.001) {
+            float skyLum = dot(max(uSkyLevel, vec3(0.0)), LUMA);
+            float fogL = 0.42 * clamp(skyL, 0.0, 1.5);
+            if (skyLum > 0.0 && uExposure > 0.0) toneFilmic(uExposure * 0.7 * vec3(skyLum), fogL);
+            vec3 fogC = fogL * LOOK_FOGL * vec3(0.98, 1.0, 1.02);
+            float dF = z < 1.0 ? distEye : dist;
+            float aW = (1.0 - exp(-max(dF - 6.0, 0.0) * 3.912 / LOOK_FOGR)) * (1.0 - pixIn);
+            float aS = 0.0;
+            if (skyK > 0.0) {
+                vec4 ra = gInv * vec4(vUv * 2.0 - 1.0, -1.0, 1.0), rb = gInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+                aS = exp(-max(normalize(rb.xyz / rb.w - ra.xyz / ra.w).y, 0.0) * 6.0);
+            }
+            c = mix(c, fogC, LOOK_FOG * mix(aW, aS, skyK) * (1.0 - underP) * fogDay);
+        }
+        // a greyer day sky (Silent County): its colour taken out and its bright part (sunlit clouds, the glow round the
+        // sun) pulled towards a pale overcast; a dark sky is never lifted (a lift turned the half-light sky grey)
+        if (LOOK_SKY > 0.0 && skyK > 0.0) {
+            float Ls = dot(c, LUMA);
+            c = mix(c, vec3(Ls > 0.55 ? mix(Ls, 0.55, 0.3) : Ls) * vec3(0.98, 1.0, 1.02), LOOK_SKY * skyK * fogDay);
+        }
+        float Ll = dot(c, LUMA);
+        c = mix(c, mix(vec3(Ll) * LOOK_DRAB, c, LOOK_SAT), dayK);
+        c *= mix(1.0, LOOK_SUN, day * smoothstep(0.15, 0.7, Ll));
+        if (LOOK_NIGHT != 0.0) c = pow(max(c, 0.0), vec3(1.0 / (1.0 + LOOK_NIGHT * LOOK_NW)));
+        // night gain by the distance from the eyes (Kinder Nights). A gamma lifted the darkest parts the most, so the far
+        // world, in the dark, came up 3x (25-48 m: 9/255 against Default's 2) and the night looked like night vision; a
+        // gain keeps the night's own falloff with the distance. Weighted by luminance, gone towards white (a lamp keeps
+        // its light); less of it under a bright moon. Fully from Viewpoint's uNight ~0.6 (a night is 0.87-1), none by day.
+        if (LOOK_NEAR != 1.0 || LOOK_FAR != 1.0) {
+            float gK = mix(LOOK_NEAR, LOOK_FAR, smoothstep(3.0, 10.0, distEye)) - 1.0;
+            gK = 1.0 + gK * smoothstep(0.3, 0.6, clamp(uNight, 0.0, 1.0)) * mix(1.0, LOOK_FULL, smoothstep(0.5, 1.0, moonGeo));
+            c *= gK / (1.0 + (gK - 1.0) * clamp(dot(max(c, 0.0), LUMA), 0.0, 1.0));
+        }
+        // part of the way to Viewpoint's own night picture (Kinder Nights): the brightness moves LOOK_VP of the way from
+        // the pack's night to Viewpoint's, so the far world comes up a good deal, the near circle (brighter than
+        // Viewpoint's with LOOK_NEAR and LOOK_CIRCLE) comes down a little, and the night keeps its falloff with the
+        // distance and its black where Viewpoint is dark too. The colour moves LOOK_VPCOL of the way to the colour of
+        // the surface itself (the albedo): grass, walls and clothes get their own colour back, not Viewpoint's blue-green
+        // night cast (with Viewpoint's colour the whole frame went teal); lamp and fire light keep Viewpoint's colour,
+        // the far world without albedo stays as it is. Not below ground (Viewpoint's bright fog) and not in thick fog
+        // (Viewpoint's lighter fog showed the trees the thick fog hides); the sky gets its share on the screen scale at
+        // the end of the pass.
+        if (LOOK_VP > 0.0) {
+            float kV = smoothstep(0.3, 0.6, clamp(uNight, 0.0, 1.0)) * (1.0 - skyK) * (1.0 - underP) * (1.0 - ocThickFog(rain));
+            if (kV > 0.001) {
+                vec3 v = max(src.rgb, 0.0), ck = max(c, 0.0);
+                float Lk = dot(ck, LUMA), Lv = dot(v, LUMA);
+                float Lt = mix(Lk, Lv, LOOK_VP * kV);
+                vec3 dK = Lk > 1e-6 ? ck / Lk : vec3(1.0);
+                vec3 alV = texture(uAlbedo, vUv).rgb;
+                float La = dot(alV, LUMA);
+                // (the surface colour a little muted and cooled, as colours look by night: with it as it is the grass
+                //  came out olive, a yellow-green cast over a whole lawn)
+                vec3 dV = mix(alV / max(La, 1e-4), vec3(1.0), 0.25) * vec3(0.9, 0.97, 1.12);
+                dV = La > 0.02 ? dV / dot(dV, LUMA) : dK;
+                vec3 ilV = v / max(alV, vec3(0.04));
+                float warmV = max(max(smoothstep(1.2, 1.7, ilV.r / max(ilV.b, 1e-4)), lampLit), fireLit);
+                dV = mix(dV, Lv > 1e-6 ? v / Lv : dK, warmV);
+                c = Lt * mix(dK, dV, LOOK_VPCOL * kV);
+            }
+        }
+    }
+#endif
+
+    // 7j. lamps in rain and snow at night: Viewpoint lights the falling rain and snow round a lamp (a halo in the air, a
+    //     wetter, brighter front), and its glow grows with the weather: a lit front 1.6x brighter in heavy rain than on a
+    //     clear night in its own picture. The night steps above darken everything round the lamps and spare the lamps and
+    //     their glow, so here the same front came out 1.9x brighter (screen 21 -> 39, a fifth of the frame above 80/255)
+    //     and glared, most in heavy rain. Lamp light outdoors is dimmed with the strength of the rain or snow, smoothly,
+    //     with no step between the weathers: ~15 % in light rain, ~25 % in rain, ~32 % in heavy rain, 35 % in a downpour
+    //     or a blizzard. Dry nights and fog, rooms and lit windows, the flashlight's reach and lightning stay as they were.
+    //     The flashlight is spared only in its cone ahead of the camera within 13-18 m (flashAhead): spared everywhere
+    //     within 13 m, every lamp-lit front near the player got its glare back when the flashlight went on (downpour, power,
+    //     a front 5 m ahead: the top of the frame x1.35 against x1.04 with the dimming kept). Not by the colour of the light
+    //     as well (lampColF): the beam's own hotspot on yellow leaves reads warm and lost 8 %.
+    {
+        float fallL = clamp(max(max(uRainStrength, uTWActive * uTWRain), max(uSnowStrength, uTWActive * uTWSnow)), 0.0, 1.0);
+        float flashL = clamp(max(uTWActive * uTWFlash, uOcWeather.w), 0.0, 1.5);
+        float wetL = 0.35 * sqrt(fallL) * smoothstep(0.02, 0.1, fallL) * smoothstep(0.3, 0.8, uNight) * (1.0 - pixIn)
+                   * (1.0 - underP) * (1.0 - smoothstep(0.05, 0.3, flashL));
+        if (wetL > 0.001) {
+            float Lw = dot(c, LUMA);
+            float lampW = max(lampLit, smoothstep(0.15, 0.5, Lw))
+                        * (1.0 - flashAhead * (1.0 - smoothstep(13.0, 18.0, distEye)));
+            c *= 1.0 - wetL * lampW;
+        }
+    }
+
+    // 8. vignette and grain (with frame generation on, drawn by this mod's Java part over the copy without the HUD)
+    if (uOcFrameGen.y < 0.5) {
+        vec2 q = vUv - 0.5;
+        q.x *= uResolution.x / max(uResolution.y, 1.0);
+        c *= 1.0 - OPTION_OC_VIGNETTE * smoothstep(0.35, 1.0, length(q));
+
+        if (OPTION_OC_GRAIN > 0.0 && stress > 0.001) {                           // grain (values are already screen values)
+            float n = pixelNoise(ivec2(gl_FragCoord.xy), int(floor(uTime * 60.0)), 7) - 0.5;
+            c += n * OPTION_OC_GRAIN * 2.0 * stress * (1.0 - 0.6 * dot(c, LUMA));
+        }
+    }
+    // 9. the game's contrast at the end: Viewpoint's picture still goes through PZ's screen shader (media/shaders/screen.frag,
+    //    screenWorld: contrast(desaturate(c, 0.1), 1.2) = (c - 0.4) * 1.2 + 0.4). What comes out here (and what a
+    //    screenshot (F9) saves) has ~1/15 less in the shadows on screen: everything below ~0.067 is black, 0.1 -> 0.04 (measured
+    //    on the game window: F9 13.9 -> screen 5.4 at night), so most of a dark scene reaches the screen as black.
+    //    We undo this contrast in the shadows (exactly below 0.3, 0.3-0.5 smoothly back to unchanged), so a shadow reaches
+    //    the screen as we compute it here; highlights keep the game's familiar contrast.
+    //    Fully at night, 15% by day (outdoors and in a building): Viewpoint and our steps were tuned on
+    //    the picture after PZ's contrast, so a full undo by day gave a grey veil without black (the darkest
+    //    5% of the screen 7 -> 21, shadow saturation halved).
+    if (OPTION_OC_SHADOW_DETAIL > 0.0) {
+        // (night by Viewpoint's uNight: the sun strength that `day` is computed from can be barely 0.4 at a fair noon).
+        // Interiors by day without the addition: step 7a0 already brightens them, and together a room at noon came out flat,
+        // without dark corners.
+        // Half-light: at dusk and dawn Viewpoint's uNight is still low (0.14-0.35) while the picture is already dark - with
+        // uNight alone the step worked at ~20% and the game's contrast turned the half-light into black (dusk 20:12: 85% of the
+        // screen below 3/255, pre-dawn 6:12: 92%). `day` (sun strength) is ~0 in the half-light, and ~0.4 by day even in rain.
+        // Below ground there is no half-light: the sun strength falls in fog, rain and at dusk, and an unlit cellar at noon
+        // then got the full undo and showed its walls, while on a clear noon it stayed black.
+        float darkScene = max(smoothstep(0.1, 0.7, uNight), (1.0 - smoothstep(0.08, 0.25, day)) * (1.0 - underP));
+        vec3 undo = c / 1.2 + (0.4 - 0.4 / 1.2);
+        // the sky without undo: at night it lifted the black sky to a dark grey (~11/255 on screen, Viewpoint ~4) -
+        // after a look up half the screen turned grey (visible changes when moving the camera up and down);
+        // a lit room at night (this mod's Java part: uOcRoomLight) a little weaker: the darkest 5% of the frame with a floor lamp came
+        // out grey (4.7/255, pure black in a quarter of the frame in Viewpoint; floor 7.6 against 3.8) - 80% of the undo
+        // gives a deeper black, the room floor in 7g raised 0.5 -> 0.6 keeps the median (17.3 against 18.7)
+        float roomLitU = smoothstep(0.15, 0.3, texelFetch(uOcFrame, ivec2(1, 0), 0).b) * (1.0 - day) * pixIn * (1.0 - underP);
+        // ...but the band of sky above the horizon (up to ~20 deg) like the world in the half-light
+        // (in rain without this band: the undone contrast pulled out Viewpoint's points on a cloudy sky - stars
+        //  in the rain; narrow below the horizon - from high up that is the far ground, not sky)
+        float ryL = viewRay(vUv).y;
+        // (not at night: the horizon's own glow is added on the screen scale in step 10b, and with the undo the low sky of
+        //  Viewpoint alone stood as a pale line round the horizon)
+        float skyLow = skyK > 0.0 ? exp(-abs(ryL) * (ryL < 0.0 ? 20.0 : 5.0)) * (1.0 - smoothstep(0.1, 0.4, rain)) * (1.0 - smoothstep(0.35, 0.6, uNight)) : 0.0;
+        float skyEx = 0.85 * skyK * (1.0 - skyLow);
+        float kUndo = OPTION_OC_SHADOW_DETAIL * mix(0.15, 1.0, darkScene) * (1.0 - 0.2 * roomLitU);
+        vec3 cUndo = mix(undo, c, smoothstep(0.3, 0.5, c));
+        c = mix(c, cUndo, kUndo * (1.0 - skyEx));
+        // ...and outside the night (uNight below ~0.35; by day at the day's 15%) the exempted sky gets the undo back,
+        // but for its brightness only: the cloud deck at dusk and dawn sits at 0.03-0.08 and the game's contrast made
+        // black patches of it (Viewpoint alone 16-42% of the sky below 8/255 at dusk and dawn after rain). Undone per
+        // channel like the world it also lost the colour the contrast gives it on screen (dusk and dawn came out pale),
+        // so here the colour it reaches the screen with stays and only its brightness moves to the undone one. The black
+        // night sky keeps the exemption.
+        float kSkyU = kUndo * skyEx * (1.0 - smoothstep(0.35, 0.8, uNight));
+        // ...and the dark mass of a rain cloud by day, with a clear sky round it: the eye stays adapted to the sun, so the
+        // mass reaches this step far below the half-light's deck, and with the game's contrast 16% of the sky was below
+        // 8/255 on screen (Viewpoint alone 0.3%). There the sky's darkest parts get most of the undo, by day as well.
+        kSkyU = max(kSkyU, 0.75 * OPTION_OC_SHADOW_DETAIL * skyK * (1.0 - smoothstep(0.35, 0.8, uNight)) * (1.0 - smoothstep(0.07, 0.2, dot(c, LUMA))));
+        if (kSkyU > 0.001) {
+            vec3 scr = max(1.2 * c - 0.08, 0.0);                       // what reaches the screen now
+            float Lscr = dot(scr, LUMA);
+            float Lwant = mix(Lscr, max(dot(max(1.2 * cUndo - 0.08, 0.0), LUMA), Lscr), kSkyU);
+            if (Lwant > Lscr + 0.5 / 255.0) {
+                // colour on the screen; where it is nearly black there (one channel left or none) the colour from here
+                vec3 dirScr = scr / max(Lscr, 1e-5), dirHere = max(c, 0.0) / max(dot(max(c, 0.0), LUMA), 1e-5);
+                vec3 s2 = mix(dirHere, dirScr, smoothstep(0.004, 0.03, Lscr)) * Lwant;
+                float mx2 = max(s2.r, max(s2.g, s2.b)), mn2 = min(s2.r, min(s2.g, s2.b)), st2 = (mx2 - mn2) / max(mx2, 1e-5);
+                if (st2 > 0.85) s2 = vec3(Lwant) + (s2 - vec3(Lwant)) * (0.85 / st2);
+                // a channel that stays black on the screen keeps its value here (the Milky Way in step 10 reads it)
+                c = mix(min(c, vec3(0.08 / 1.2)), (s2 + 0.08) / 1.2, step(1e-6, s2));
+            }
+        }
+    }
+    // 10. the Milky Way past the screen's black: PZ's screen shader (step 9) turns everything below ~0.067 into black, and the
+    //     night sky sits at ~0.02 - the band (a few 1/255 above the sky) never reached the screen, only the bright stars did.
+    //     Raising the whole sky would turn the black night grey, so only where the band is the value is lifted to just above
+    //     the screen's black plus the band's own brightness on the screen scale: the sky between stays black, the band shows
+    //     as a faint glow with grains of stars. Only on a dark sky (with the moon or at dusk the sky itself is above black and
+    //     the band stays as added in 7c); gone with the stars behind clouds, in rain and fog (k in 7c).
+    if (isSky && mwScr.g > 0.0) {
+        vec3 want = mwScr;
+        if (uOcFrameGen.y < 0.5) {
+            vec2 qv = vUv - 0.5; qv.x *= uResolution.x / max(uResolution.y, 1.0);
+            want *= 1.0 - OPTION_OC_VIGNETTE * smoothstep(0.35, 1.0, length(qv));
+        }
+        want *= 1.0 - smoothstep(0.04, 0.1, dot(max(c - mwAdd, 0.0), LUMA));
+        // the moonlit sky, drizzle and a clouded sky wash the band out to the eye, even where the stars still show (k in
+        // 7c fades it only at full overcast and in real rain). Viewpoint's own cloud cover lags behind the weather by hours
+        // (0.6 on a clear night after a cloudy evening, with the sky already clear), so it counts only from 0.55; True
+        // Weathers' cloud cover follows the weather.
+        // (uMoonLight: ~0.01 for a moon three quarters full and high, 0 at new moon; moonUpB then ~0.005)
+        float moonUpB = clamp(uMoonLight, 0.0, 1.0) * smoothstep(-0.03, 0.12, uSkyMoon.y) * (1.0 - 0.8 * clamp(uOvercast, 0.0, 1.0));
+        want *= (1.0 - smoothstep(0.0005, 0.003, moonUpB)) * (1.0 - smoothstep(0.02, 0.08, rain))
+              * (1.0 - smoothstep(0.55, 0.8, uOvercast)) * (1.0 - smoothstep(0.3, 0.6, uTWActive * uTWCloud));
+        vec3 lifted = (max(1.2 * c - 0.08, 0.0) + want + 0.08) / 1.2;     // what reaches the screen as now + want
+        c = max(c, mix(c, lifted, smoothstep(0.0, 1.5 / 255.0, dot(want, LUMA))));
+    }
+    // 10b. glow over the horizon, on the screen scale like the band above, so it reaches the screen as this much over black or
+    //      a moonlit sky alike. A dead night has only a trace of airglow, which just tells the nearest roofs and trees from the
+    //      sky (a band of 20-30/255 all round the horizon had no source on a dead night). A real glow is a city's (this mod's Java
+    //      part; none without it): only towards the city, seen from afar, gone inside it and once the power grid is off.
+    if (isSky && OPTION_OC_STARS > 0.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
+        vec3 rayC = viewRay(vUv);
+        // (below the horizon, seen from high up, every glow ends fast; not below ground: an empty pixel there is not sky)
+        float belowC = rayC.y < 0.0 ? 4.0 : 1.0;
+        // strength from the sky light, not from the eye (the eye opened when looking into the black sky and the glow grew)
+        float scotG = skyL > 0.0 ? 1.0 - smoothstep(0.2, 0.45, skyL) : 1.0 - smoothstep(-2.5, 0.0, log(max(uAdapted, 1e-9)) / log(10.0));
+        vec3 wantC = OC_AIRGLOW * scotG * (1.0 - clamp(rain, 0.0, 1.0)) * (1.0 - 0.6 * smoothstep(0.3, 0.9, uOvercast)) * exp(-abs(rayC.y) * 14.0 * belowC);
+        // the lights come on as the sky gets dark; rain and thick air swallow most of it
+        float litC = smoothstep(0.03, -0.1, uSunTrue.y) * uOcCity.w * (1.0 - 0.75 * smoothstep(0.1, 0.6, rain))
+                   * (1.0 - 0.8 * ocHaze());
+        if (litC > 0.001) {
+            // 0.8: a little narrower than the Java part's half width, the full width read too large on the horizon
+            float aC = acos(clamp(dot(normalize(rayC.xz + vec2(1e-5)), uOcCity.xy), -1.0, 1.0)) / (0.8 * uOcCity.z);
+            // lower and flatter from further away (x1.25: a lower dome than before)
+            wantC += OC_CITY_GLOW * sqrt(litC) * exp(-aC * aC) * exp(-abs(rayC.y) * mix(16.0, 7.5, uOcCity.w) * belowC);
+        }
+        wantC *= (1.0 - under) * (1.0 - 0.7 * smoothstep(0.3, 0.8, skyEdge(vUv)));
+        if (uOcFrameGen.y < 0.5) {
+            vec2 qv = vUv - 0.5; qv.x *= uResolution.x / max(uResolution.y, 1.0);
+            wantC *= 1.0 - OPTION_OC_VIGNETTE * smoothstep(0.35, 1.0, length(qv));
+        }
+        vec3 liftedC = (max(1.2 * c - 0.08, 0.0) + wantC + 0.08) / 1.2;
+        c = max(c, mix(c, liftedC, smoothstep(0.0, 1.5 / 255.0, dot(wantC, LUMA))));
+    }
+    // 10c. the sky of dusk and dawn is never black: a floor on the screen scale from sunset to ~80 min after it (most of it gone after 60), and the same
+    //      before sunrise (by the true sun). Viewpoint's sky has gone below the screen's black half an hour after sunset,
+    //      darker than the ground the same twilight still lights. Not added but a floor, so a sky already bright stays as it
+    //      is and the horizon gets no band; stars and the Milky Way come through as the floor goes, and at night it is 0.
+    if (isSky && uSunTrue.y > OC_TWILIGHT_END && uSunTrue.y < 0.06 && abs(determinant(uPlainViewProjection)) > 1e-12) {
+        vec3 rayW = viewRay(vUv);
+        float tw = clamp((uSunTrue.y - OC_TWILIGHT_END) / 0.24, 0.0, 1.0);
+        tw = tw * tw / (tw + 0.1) * smoothstep(0.06, 0.02, uSunTrue.y);
+        // a little brighter low down, and ending fast below the horizon (seen from high up that is far ground)
+        float upW = max(rayW.y, 0.0);
+        float lowW = exp(-upW * 3.0);
+        float downW = rayW.y < 0.0 ? exp(rayW.y * 30.0) : 1.0;
+        float sideW = 0.5 + 0.5 * dot(normalize(rayW.xz + vec2(1e-5)), normalize(uSunTrue.xz + vec2(1e-5)));
+        // blue over most of the sky, warm low on the sun's side
+        vec3 tintW = mix(OC_TWILIGHT_BLUE, OC_TWILIGHT_WARM, sideW * sideW * exp(-upW * 6.0));
+        vec3 wantW = tintW * OC_TWILIGHT_SCREEN * tw * (0.7 + 0.5 * lowW) * downW * (1.0 - under)
+                   * (1.0 - 0.5 * clamp(uOvercast, 0.0, 1.0)) * (1.0 - 0.5 * clamp(rain, 0.0, 1.0));
+        if (uOcFrameGen.y < 0.5) {
+            vec2 qv = vUv - 0.5; qv.x *= uResolution.x / max(uResolution.y, 1.0);
+            wantW *= 1.0 - OPTION_OC_VIGNETTE * smoothstep(0.35, 1.0, length(qv));
+        }
+        vec3 scrW = max(1.2 * c - 0.08, 0.0);
+        vec3 s2W = scrW * scrW, w2W = wantW * wantW;
+        c = (sqrt(sqrt(s2W * s2W + w2W * w2W)) + 0.08) / 1.2;
+    }
+    // static dither (not grain): Viewpoint's darkened 8-bit picture gave banding in the sky. Triangular, +-1/255: the game's
+    // contrast below (x1.2) and our steps that steepen the sky widen the steps, and +-0.5/255 left rings round
+    // the sun in rain
+    c += (pixelNoise(ivec2(gl_FragCoord.xy), 0, 11) + pixelNoise(ivec2(gl_FragCoord.xy), 0, 12) - 1.0) / 255.0;
+    // the game's contrast, applied here: Viewpoint 0.1.7 hands its picture over to PZ's screen shader with that contrast
+    // undone in advance (dst / 1.2 + 0.067), so the screen shows this pass's output as it is. Every step above was tuned
+    // for, and models, a screen with PZ's contrast after this pass (step 9 undoes it in the shadows, steps 10-10c lift the
+    // sky over the screen's black); without this line both undos added up, black reached the screen as a flat grey
+    // (17/255) over the whole night and the sky round a glow stood on the same grey.
+    c = (c - 0.4) * 1.2 + 0.4;
+#if OPTION_OC_LOOK != OPTION_OC_LOOK_DEFAULT
+    // Kinder Nights (LOOK_VP, see step 7i): the night sky part of the way to Viewpoint's as well, here on the screen scale
+    // (before the game's contrast its sky would sink below the screen's black again): a moonlit sky comes out dark blue
+    // instead of black, a moonless one stays black, and the stars and the Milky Way are kept (never darker than ours).
+    // Not in fog and haze: there Viewpoint's night sky is the pink-orange glow of its mist that the pack takes away.
+    if (LOOK_VP > 0.0 && skyK > 0.0)
+        c = max(c, mix(c, max(src.rgb, 0.0), LOOK_VP * skyK * smoothstep(0.45, 0.75, clamp(uNight, 0.0, 1.0)) * (1.0 - underP)
+                                             * (1.0 - max(ocThickFog(rain), ocHaze()))));
+#endif
+    fragColor = vec4(max(c, 0.0), src.a);
+}

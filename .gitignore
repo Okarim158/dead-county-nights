@@ -1,0 +1,10 @@
+java/build/
+*.jar
+!Contents/mods/DeadCountyNights/42/media/java/client/DeadCountyNights.jar
+*.bak
+*.orig
+.DS_Store
+Thumbs.db
+desktop.ini
+/_robocze/
+/.claude/

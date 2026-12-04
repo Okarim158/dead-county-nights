@@ -1,0 +1,71 @@
+[h1]Dead County Nights[/h1]
+[b]A note on True Weathers.[/b] This pack was first made with [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3813908957]Project Viewpoint: True Weathers & Lighting[/url] in mind. We do not know whether that mod is still being developed, so Dead County Nights is tuned and tested on Project Viewpoint alone as well. True Weathers is optional: you do not need it.
+
+A shader pack for [b]Project Viewpoint[/b] (Project Zomboid Build 42 in 3D) that makes the night dark. How dark depends on the moon in the sky, the clouds and the mains power: a full moon lights the way, a new moon after the power cut leaves you only a few metres around you, and lamps and lit windows keep their light. Days stay natural: a little richer colour and deeper shade, with no heavy filter.
+
+[h2]Made for long play[/h2]
+The pack is meant for long survival runs. It should not glare in your eyes or throw effects at you; it should stay calm to look at for many hours. Grain shows only for a moment when a hit shakes the camera, the vignette is light, and a quick look at the sky or the floor changes the exposure less.
+
+[h2]Looks[/h2]
+Choose a look in the pack's settings under [i]Dead County Nights: Look presets[/i]. Each works with any quality preset.
+[list]
+[*][b]Default:[/b] the look we recommend and have tested the most.
+[*][b]Kinder Nights:[/b] lighter nights outdoors, about half way between Default and Viewpoint's own night, so you can see into the distance. Days are as in Default. [b]Indoors it stays dark:[/b] a room without light is still dark in this look.
+[*][b]Silent County:[/b] for players who want a stronger look with a more visible effect. By day a grey sky, a light fog always in the distance, muted, greyish colours and a duller sun. Its nights are the same as Default's.
+[*][b]Blackout:[/b] experimental and not polished yet. The darkest nights: a smaller sight radius in total darkness and almost nothing beyond it, and slightly paler days. In a town lit at night it can be too dark.
+[/list]
+If the picture is too dark on your screen, raise [i]Brightness[/i] (ocBrightness).
+
+[h2]What sets it apart[/h2]
+[list]
+[*][b]The moon decides the night:[/b] outdoors, the night's light follows the moon that is actually up: its phase, its height in the sky and the clouds in front of it.
+[*][b]Real darkness:[/b] we aimed for a dark that feels real and immersive. Viewpoint's eyes brighten the night; the pack takes part of that back, so a house without power is dark, and the further away, the darker. Lamps and lit windows keep their colour and glow.
+[*][b]A small circle of sight:[/b] on a moonless night without power you still make out the ground and walls right round you, and little further. [i]Sight radius in total darkness[/i] (ocDarkSight) sets how far it reaches.
+[*][b]The real night sky:[/b] the brightest real stars and a Milky Way computed from a model of the Galaxy, placed as they stand over Kentucky at the game's date and hour. Clouds, fog and twilight hide them; moonlight washes the Milky Way out.
+[*][b]Flashlights:[/b] on a moonless night the beam lights one soft, warm spot as far as Viewpoint's beam reaches, and the dark around it stays dark.
+[*][b]Mains power:[/b] while the grid is up, street lamps and lit windows can be seen from afar, and a warm glow sits low on the horizon towards Louisville. After the power cut it is gone.
+[*][b]Fog and mist:[/b] knee-high ground mist in calm weather at dawn, in the evening, at night and after rain; thick fog that closes in around you.
+[*][b]Rain and storms:[/b] a few drops on the "lens" while you are out in the rain, wet ground after it, and in a thunderstorm each lightning strike lights the world for a moment from one side of the sky.
+[*][b]Presets:[/b] the pack's own Potato and Low presets keep the night and colour and drop the costly air and weather pass, for integrated graphics. (Viewpoint's Potato graphics preset switches to Vanilla: no pack.)
+[/list]
+
+[h2]Requirements[/h2]
+[b]Required:[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528]Project Viewpoint[/url] and [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3619862853]ZombieBuddy[/url].
+[b]Optional:[/b] True Weathers & Lighting (linked above). Without it, the weather comes from the game and Viewpoint, and storms and fog haze are worked out from the game's weather, more simply. Its Workshop version was made for an older Viewpoint: on 0.1.7 the pack uses its clouds, fog, storms, wet ground and wind. Of the pack's options for it, two work there and the four whose description says "no effect" do not. The moon phase screenshots were taken without True Weathers.
+
+[h2]Installation[/h2]
+[list]
+[*]Subscribe, enable the mod (and its requirements) and start the game.
+[*]On the very first start the pack may only show up after one restart of the game.
+[*]Choose [b]Dead County Nights[/b] in Project Viewpoint's shader pack settings.
+[*]ZombieBuddy asks you to approve this mod's jar. That is expected, see below.
+[/list]
+
+[h2]What the jar does[/h2]
+The mod's small Java part (DeadCountyNights.jar), loaded by ZombieBuddy:
+[list]
+[*]copies the shader pack into the game's [i]viewpoint-shaderpacks[/i] folder, where Viewpoint reads packs;
+[*]passes a few values from the running game to the shaders: the wind, the player's position, the lit share of the player's room, whether the power and a flashlight are on, Louisville's glow, and the positions and speeds of up to 16 characters within 30 squares;
+[*]adds the wind to bushes and lets grass and bushes part around anyone walking through them;
+[*]keeps the weather's fog out of cellars and sewers (the weather itself is not changed);
+[*]turns off Viewpoint's lightning glow that wanders inside the clouds while this pack is active;
+[*]with frame generation on, keeps the pack's raindrops, vignette and grain fixed on the screen.
+[/list]
+Nothing is saved or sent anywhere; the mod uses no network.
+
+[h2]Performance and multiplayer[/h2]
+On Viewpoint 0.1.6.1 (not measured again on 0.1.7), at 1600x900 on a 12 GB card the pack took about 0.7-1.0 ms of GPU time per frame. On a weaker card, turn off [i]Air and weather effects[/i] or use the pack's Low preset.
+The pack is client-side and does not need to be on the server. A server that blocks shader packs stops it from working.
+
+[h2]Known limitations[/h2]
+[list]
+[*]Tested on Project Viewpoint 0.1.7 (game Build 42.22). We have not tested Viewpoint's pre-release (nightly) builds. On another Viewpoint version most of the Java part switches itself off, and a Viewpoint update can stop the pack from loading.
+[*]With True Weathers, on cold days the character's breath shows as a small light drifting in the dark. Turn it off in Mod Options > True Weathers & Lighting: weather > [i]Breath in cold air[/i].
+[*]The Cat's Eyes trait, and the "Cat's Eyes" and "Night Owl" effects of the [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3846455506]Immersive Effects for Viewpoint 0.1.7 FIX[/url] mod, brighten the night a lot. For real darkness, turn those effects off in Mod Options.
+[*]Without the Java part (for example if its approval in ZombieBuddy is declined) the pack cannot tell whether the power or a flashlight is on, bushes do not move in the wind, there is no Louisville glow, and some effects are measured from the camera instead of the player. Cellars and sewers can then get brighter in fog.
+[*]With frame generation on, the eye noise of tense moments is switched off: frame generation would move it with the world.
+[/list]
+
+[h2]License and source[/h2]
+Copyright (C) 2026 Okarim. Licensed under GPL-3.0-or-later. Source code, including the generators for the Milky Way and star data: [url=https://github.com/Okarim158/dead-county-nights]github.com/Okarim158/dead-county-nights[/url]
+The mod contains no Project Viewpoint files. Not affiliated with or endorsed by Project Viewpoint or True Weathers.
