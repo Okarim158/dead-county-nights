@@ -26,7 +26,7 @@ description=[*][b]Flashlights:[/b] On moonless nights, the beam creates a soft, 
 description=[*][b]Power and light pollution:[/b] While the grid is active, street lamps and lit windows keep shining in the distance, with a warm glow on the horizon towards Louisville. The Louisville glow disappears after the power cut.
 description=[*][b]Fog and mist:[/b] Knee-high ground mist in calm weather at dawn, in the evening, at night and after rain. Dense fog closes in around the player.
 description=[*][b]Rain and storms:[/b] Subtle lens droplets while outdoors in the rain, a soaked look on the ground afterwards, and lightning that briefly illuminates the world from one side of the sky.
-description=[*][b]Performance presets:[/b] On Viewpoint's Potato and Low shader pack presets, the pack keeps nighttime lighting and colour but turns off costly atmospheric and weather effects, for integrated graphics. On Potato it also turns off the night sky and the Louisville glow.
+description=[*][b]Performance presets:[/b] On Viewpoint's Low preset, the pack keeps nighttime lighting and colour but turns off costly atmospheric and weather effects, for integrated graphics.
 description=[/list]
 description=[h2]Requirements and compatibility[/h2]
 description=[b]Required:[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528]Project Viewpoint[/url] and [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3619862853]ZombieBuddy[/url].
