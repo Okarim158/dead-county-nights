@@ -21,6 +21,10 @@ Without the Workshop: copy `Contents/mods/DeadCountyNights/common/shaderpacks/De
 `Zomboid/viewpoint-shaderpacks/`. Without the jar the pack still works, with simpler values (no power or flashlight
 detection, no Louisville glow, no bushes in the wind).
 
+## Performance
+
+On a weaker graphics card, choose Viewpoint's Low shader pack preset or turn off "Air and weather effects".
+
 ## What the jar does
 
 - Copies the pack to `Zomboid/viewpoint-shaderpacks/` (the installer restores its own copy on every start; change the
