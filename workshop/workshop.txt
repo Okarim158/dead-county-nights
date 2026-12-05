@@ -63,7 +63,6 @@ description=[*]Without the Java component (if the JAR is declined), power and fl
 description=[/list]
 description=[h2]License and source[/h2]
 description=Copyright (C) 2026 Okarim. Licensed under GPL-3.0-or-later.
-description=I'm releasing this project as open source because I want the Zomboid community to thrive.
 description=Source code, including the Milky Way and star data generators: [url=https://github.com/Okarim158/dead-county-nights]github.com/Okarim158/dead-county-nights[/url]
 description=The mod contains no Project Viewpoint files and is neither affiliated with nor endorsed by Project Viewpoint or True Weathers.
 description=Co-created with Claude.
