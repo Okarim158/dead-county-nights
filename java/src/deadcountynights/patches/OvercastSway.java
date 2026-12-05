@@ -10,8 +10,9 @@ import me.zed_0xff.zombie_buddy.Patch;
  * Viewpoint's plant vertices come from lib/mesh_vertex.glsl, an engine file the pack can't change without shipping a
  * copy of it. Instead, when Viewpoint reads that file for this pack, a few of its lines are matched as anchors and
  * extended: the pack's lib/oc_wave.glsl is included after lib/corpse_card.glsl, bush positions get ocSway(...) added
- * (wind and characters) and plant cards ocPlantPush(...) (characters only: Viewpoint 0.1.7 sways them in the wind). Nothing of Viewpoint's is copied. If an anchor is missing (a Viewpoint update changed the file)
- * or the active pack has no lib/oc_wave.glsl, the source is left as it is and the console says so once.
+ * (wind and characters) and plant cards ocPlantPush(...) (characters only: Viewpoint 0.1.7 sways them in the wind).
+ * Nothing of Viewpoint's is copied. If an anchor is missing (a Viewpoint update changed the file) or the active pack
+ * has no lib/oc_wave.glsl, the source is left as it is and the console says so once.
  *
  * The change carries a marker and is made only once: a source that already includes lib/oc_wave.glsl (changed by
  * another copy of this patch loaded by another mod) is left as it is.

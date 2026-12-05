@@ -36,23 +36,27 @@ if [ -f "$JAR" ] && ! git diff --quiet HEAD -- "$JAR"; then
 fi
 [ -f workshop/workshop.txt ] || fail "missing workshop/workshop.txt"
 [ -f workshop/preview.png ] || fail "missing workshop/preview.png"
+# Every line of description.bbcode, blank ones included, must be a description= line: the game uploads the description
+# from workshop.txt, so a missing blank line removes the gap between paragraphs on the Workshop page.
 python3 - "$REPO/workshop" <<'PY' || fail "workshop.txt description differs from description.bbcode"
 import sys; w=sys.argv[1]
-d=[l[12:] for l in open(w+'/workshop.txt',encoding='utf-8',newline='').read().split('\r\n') if l.startswith('description=')]
-b=open(w+'/description.bbcode',encoding='utf-8').read().rstrip('\n').split('\n')
+d=[l[12:] for l in open(w+'/workshop.txt',encoding='utf-8').read().splitlines() if l.startswith('description=')]
+b=open(w+'/description.bbcode',encoding='utf-8').read().rstrip('\r\n').splitlines()
 sys.exit(d!=b)
 PY
 # PZ's uploader joins the description= lines with LF and appends about 50 characters (Workshop ID and Mod ID);
 # Steam cuts descriptions at 8000 characters. Keep a 60-character reserve for that footer.
 python3 - "$REPO/workshop" <<'PY' || fail "Workshop description too long, shorten workshop/description.bbcode and workshop.txt"
 import sys; w=sys.argv[1]
-d=[l[12:] for l in open(w+'/workshop.txt',encoding='utf-8',newline='').read().split('\r\n') if l.startswith('description=')]
+d=[l[12:] for l in open(w+'/workshop.txt',encoding='utf-8').read().splitlines() if l.startswith('description=')]
 n=len('\n'.join(d))
 if n+60>8000:
     print(f"workshop.sh: description is {n} characters joined; with the ~60-character footer it exceeds Steam's 8000 (limit for the text: 7940)", file=sys.stderr)
     sys.exit(1)
 PY
 grep -q '^id=' workshop/workshop.txt && echo "workshop.sh: note: workshop.txt has an id= line (updates that item)" >&2
+# The game's upload screen preselects this visibility, and the upload applies it to the item on Steam.
+tr -d '\r' < workshop/workshop.txt | grep -qx 'visibility=public' || echo "workshop.sh: note: workshop.txt is not visibility=public (the upload sets the item to that visibility)" >&2
 
 if [ -e "$TARGET" ]; then
     [ -d "$TARGET" ] || fail "target exists and is not a folder: $TARGET"

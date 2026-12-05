@@ -44,9 +44,9 @@
 #if OPTION_OC_LOOK == OPTION_OC_LOOK_SILENT
 // Silent County: grey and drab by day under a grey sky, a light fog always hanging in the distance (houses a street
 // away go misty, the far world fades into the grey of the sky) while the character, the street and the nearest houses
-// stay clear; a duller sun. Colour stays, muted (no "eternally grey", no blue filter). The night as in Default (every
-// shift fades out as night falls): the pack's night already sinks the distance into darkness, and a fog lit enough to
-// be seen at night is the grey veil over the black that the pack takes away. No grain, no VHS.
+// stay clear; a duller sun. Colour stays, muted, with no blue filter. The night as in Default (every shift fades out
+// as night falls): the pack's night already sinks the distance into darkness, and a fog lit enough to be seen at night
+// is the grey veil over the black that the pack takes away.
 #define LOOK_SAT 0.45
 #define LOOK_DRAB vec3(1.04, 1.0, 0.9)
 #define LOOK_FOG 0.85
@@ -66,9 +66,8 @@
 // can be made out, still darker than in Viewpoint, with the surfaces' own colours muted (not Viewpoint's blue-green
 // cast, no night-vision look); a moonlit sky dark blue instead of black; a slightly wider circle round the feet in
 // total darkness. (Its middle at 0.9 of Viewpoint's picture, below the moonlit night's own floor next to the player,
-// 0.95: at 1.35 a new moon came out brighter round the feet than a quarter or a gibbous moon - measured on 2 December
-// 2026, the feet 17.4 on screen at new moon against 13.7-14.0 with the moon up, the ground 2-10 m ahead 19.0 against
-// 16.6-16.9. Viewpoint's own picture at the feet is ~6 % brighter at new moon, its eye wide open, hence below 0.95.)
+// 0.95: Viewpoint's own picture at the feet is a little brighter at new moon, its eye wide open, and a higher value
+// makes a new moon brighter round the feet than a quarter or a gibbous moon.)
 #define LOOK_SAT 1.0
 #define LOOK_DRAB vec3(1.0)
 #define LOOK_FOG 0.0
@@ -95,8 +94,8 @@
 #define LOOK_CIRCLE 1.0
 #else
 // (Default: the middle of the circle at 0.7 of Viewpoint's picture with a soft fade - at 1 with the even fade the ground
-//  round the feet was as bright as Viewpoint draws it and ended in a rim, as if the dark did not reach there; the middle
-//  reaches 1 m from the feet, so the ground a step ahead is seen while walking)
+//  round the feet would be as bright as Viewpoint draws it and end in a rim, as if the dark did not reach there; the
+//  middle reaches 1 m from the feet, so the ground a step ahead is seen while walking)
 #define LOOK_SAT 1.0
 #define LOOK_DRAB vec3(1.0)
 #define LOOK_FOG 0.0
@@ -108,7 +107,7 @@
 #define LOOK_CIRCLE_IN 1.0
 #define LOOK_SOFT 1.0
 #endif
-// (the newer shifts, set by Kinder Nights only; every other look leaves them at 1)
+// (set by Kinder Nights only; every other look leaves them at 1)
 #ifndef LOOK_NEAR
 #define LOOK_NEAR 1.0
 #define LOOK_FAR 1.0
@@ -131,8 +130,7 @@
 #define LOOK_FOGL 1.0
 #define LOOK_SKY 0.0
 #endif
-// (a lit room at night, oc_grade step 7g3: 0.85 keeps it a little below the day grade, an evening rather than a noon;
-//  before 1 December 2026 such a room came out at ~0.2-0.35 of Viewpoint's picture in its mid tones and looked dimmed)
+// (a lit room at night, oc_grade step 7g3: 0.85 keeps it a little below the day grade, an evening rather than a noon)
 #ifndef LOOK_ROOM_LIT
 #define LOOK_ROOM_LIT 0.85
 #endif

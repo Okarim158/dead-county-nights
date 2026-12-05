@@ -155,6 +155,8 @@ end
 --- Moves the calendar to the nearest date with phase k (0..7), keeping the time of day. Returns a status line.
 function M.set(k)
     if isClient() then return "Moon phase: single player only" end
+    if not isDebugEnabled() then return "Moon phase: debug mode only" end
+    if type(k) ~= "number" or k < 0 or k > 7 or k % 1 ~= 0 then return "Moon phase: unknown phase" end
     local gt = getGameTime()
     local y, m, d, h = gt:getYear(), gt:getMonth() + 1, gt:getDay() + 1, gt:getTimeOfDay()
     local ny, nm, nd, shift, match = M.find(y, m, d, h, k)

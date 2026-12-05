@@ -1,7 +1,7 @@
 #version 330
 // Copyright (C) 2026 Okarim
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dead County Nights - composite pass (before Viewpoint's tone mapping). Original code, GPL v3.
+// Dead County Nights - composite pass (before Viewpoint's tone mapping).
 // 1. Ground: darkened dips and contacts (cracks, kerbs, the foot of walls, grass at ground level) from the depth buffer,
 //    and a clearer texture on near surfaces (local contrast) - terrain less "plastic", dirtier.
 // 2b. Wet ground after rain.
@@ -69,8 +69,8 @@ uniform usampler2DArray uFloorPlan;   // Viewpoint's floor plan (see lib/oc_plan
 uniform vec3 uPlanCorner;
 #include "lib/oc_plan.glsl"
 
-// Weather the pack once got from True Weathers only, now from the game and Viewpoint; True Weathers, when it runs, still
-// adds its own (the larger of the two counts). uOcWeather (this mod's Java part, 0 without it): x storm, y blizzard,
+// Weather from the game and Viewpoint; True Weathers, when it runs, adds its own (the larger of the two counts).
+// uOcWeather (this mod's Java part, 0 without it): x storm, y blizzard,
 // z approaching front, w Viewpoint's lightning flash. uMist is the larger of the game's fog and the mist Viewpoint adds
 // for rain (0.1 + 0.55 rain), snow (0.4 snow) and a calm dawn or dusk (up to 0.4): only fog above those is haze here.
 float ocFogHaze() {
@@ -141,8 +141,7 @@ void main() {
     }
     bool underground = sceneY + uSceneOrigin.y < -1.0;
     // this pixel is in a room or a cellar (floor plan; 0 outdoors and out of its range): weather stays outside whichever
-    // side of the door the player is on. A room or a cellar seen from outdoors used to fill with mist (a cellar most of
-    // all: the mist layer thickens with depth below the feet) and wet floors, and all of it went out at the threshold.
+    // side of the door the player is on, so a room or a cellar seen from outdoors gets no mist and no wet floor.
     float pixRoom = 0.0;
     if (z < 1.0 && linearDepth(z) < 100.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
         gInv = inverse(uPlainViewProjection);
@@ -155,9 +154,8 @@ void main() {
 
         // 1a. dips: pairs of neighbours on opposite sides (in metres, so it shrinks in pixels with distance).
         //     On a plane the inverse depth changes linearly, so the (harmonic) mean of a pair = the middle; a point lies
-        //     in a crack or at a contact when it is further than that mean. Only pairs up to ~30 cm nearer count -
-        //     a character or a pole in front of the background leaves no outline or copy (with a ~1 m threshold the
-        //     character's legs were a "nearer" pair and the pavement next to them darkened in the shape of legs).
+        //     in a crack or at a contact when it is further than that mean. Only pairs up to ~30 cm nearer count, so
+        //     a character or a pole in front of the background leaves no outline or copy.
         if (OPTION_OC_GRIT > 0.0 && d < 80.0) {
             float r = clamp(0.35 / d, 0.0015, 0.03);                    // ~35 cm in the world
             float occ = 0.0;
@@ -168,9 +166,8 @@ void main() {
                 float plane = 2.0 / (1.0 / d1 + 1.0 / d2);
                 float valid = 1.0 - smoothstep(0.25, 0.5, max(d - d1, d - d2));   // crack and kerb: up to ~30 cm
                 float both = smoothstep(0.0, 0.08, min(d - d1, d - d2));   // both nearer: a crack, not a leg in front of the road
-                // thin object (leg, post): twice as far out the depth returns to the background - not the edge of a crack or a kerb.
-                // A character's two legs ~35 cm apart were a "nearer pair" and the pavement next to them darkened like the bottom
-                // of a crack (copies of legs on the pavement)
+                // thin object (leg, post): twice as far out the depth returns to the background - not the edge of a crack or a kerb,
+                // so two legs ~35 cm apart do not darken the pavement between them
                 float d1b = depthAt(vUv + 2.0 * o), d2b = depthAt(vUv - 2.0 * o);
                 float thin = max(smoothstep(0.5, 0.8, (d1b - d1) / max(d - d1, 1e-3)),
                                  smoothstep(0.5, 0.8, (d2b - d2) / max(d - d2, 1e-3)));
@@ -183,11 +180,11 @@ void main() {
 
         // 1c. night: the only light is the sky, so under eaves, trees and next to walls it is much darker than on an
         //     open road; occlusion within ~1 m, only at night - also in pairs (a plane does not count),
-        //     with occluders up to ~2.5 m nearer; the pattern rotated randomly in every pixel (no silhouette copy)
+        //     with occluders up to ~2.5 m nearer
         if (OPTION_OC_GRIT > 0.0 && uNight > 0.05 && d < 60.0) {
             float r = clamp(1.0 / d, 0.004, 0.02);
-            // fixed pattern (a random rotation gave grain visible in every frame); there is no silhouette copy, because only
-            // pairs with both neighbours nearer count
+            // fixed pattern (a random rotation shows as grain); there is no silhouette copy, because only pairs with both
+            // neighbours nearer count
             float rot = 0.4;
             float occ = 0.0;
             for (int i = 0; i < 4; i++) {
@@ -198,7 +195,7 @@ void main() {
                 float valid = 1.0 - smoothstep(1.5, 2.5, max(d - d1, d - d2));
                 float both = smoothstep(0.0, 0.15, min(d - d1, d - d2));
                 // thin object (character, pole): two or three times further out the depth returns to the background - not an eave or
-                // a wall. The arms, body and legs of a character formed "nearer" pairs and the pavement round it darkened like a glow
+                // a wall, so a character's arms, body and legs do not darken the pavement round it
                 float d1b = max(depthAt(vUv + 2.0 * o), depthAt(vUv + 3.0 * o));
                 float d2b = max(depthAt(vUv - 2.0 * o), depthAt(vUv - 3.0 * o));
                 float thin = max(smoothstep(0.5, 0.8, (d1b - d1) / max(d - d1, 1e-3)),
@@ -206,8 +203,8 @@ void main() {
                 occ += smoothstep(0.2, 0.8, d - plane) * valid * both * (1.0 - thin);
             }
             occ /= 4.0;
-            // faded out near the camera (4-8 m): that is where the player's character stands, and its arms, body and legs gave
-            // "nearer" pairs even with the thin-object test - the pavement round the character darkened like a glow
+            // faded out near the camera (4-8 m), where the player's character stands: up close its limbs still form "nearer"
+            // pairs despite the thin-object test
             c *= 1.0 - 0.45 * OPTION_OC_GRIT * uNight * occ * (1.0 - smoothstep(30.0, 60.0, d)) * smoothstep(4.0, 8.0, d);
         }
 
@@ -223,9 +220,9 @@ void main() {
                 wsum += w;
             }
             blur = wsum > 0.5 ? blur / wsum : L;
-            // no sharpening at night: it boosted leaf edges mixed with the sky by TAA (cyan sparks in tree crowns)
-            // only up close (up to ~20 m): further away sharpening before TAA amplified the jitter of tree crowns - distant trees
-            // flickered when walking and running (measured in motion: with a 45 m reach +20% flicker, with 20 m as without detail)
+            // no sharpening at night: it boosts leaf edges mixed with the sky by TAA (cyan sparks in tree crowns)
+            // only up close (up to ~20 m): further away sharpening before TAA amplifies the jitter of tree crowns and distant
+            // trees flicker when walking
             float gain = 1.0 + OPTION_OC_DETAIL * 1.2 * (1.0 - smoothstep(8.0, 20.0, d)) * (1.0 - uNight);
             float Ln = max(blur + (L - blur) * gain, 0.0);
             c *= Ln / max(L, 1e-5);
@@ -261,8 +258,8 @@ void main() {
                 float puddle = smoothstep(0.55, 0.7, fbm(world * 0.15)) * (1.0 - green) * up;
                 float fres = pow(1.0 - max(dot(n, toEye), 0.0), 5.0);
                 vec3 skyR = dot(uSkyLevel, vec3(1.0)) > 0.0 ? uSkyLevel : vec3(0.55, 0.62, 0.72) * max(uSunStrength, 0.15);
-                // in rain it mirrors the dark cloud deck, not the sky's light on the ground: at full strength the puddle
-                // patches lay on the road like pale mist
+                // in rain it mirrors the dark cloud deck, not the sky's light on the ground (at full strength puddles look
+                // like pale mist)
                 skyR *= mix(1.0, 0.4, rain);
                 c += skyR * wetK * (0.25 * fres * up * (1.0 - green) + 0.35 * puddle * (0.3 + 0.7 * fres));
             }
@@ -314,9 +311,9 @@ void main() {
                 acc /= max(wsum, 1e-4);
                 // on the sky itself only lightly (so no glow forms round the disc), fuller on the ground and trees
                 float onSky = z >= 1.0 && farDist(vUv) < 0.0 ? 0.25 : 1.0;
-                // a ray shines in the air between the eye and the surface: in front of a near post there is little air
-                // (a fence post 3 m away glowed as if from inside)
-                if (z < 1.0) onSky *= 0.12 + 0.88 * smoothstep(3.0, 30.0, linearDepth(z));   // leaves 5 m away: a star of rays
+                // a ray shines in the air between the eye and the surface: in front of a near post or near leaves there is
+                // little air
+                if (z < 1.0) onSky *= 0.12 + 0.88 * smoothstep(3.0, 30.0, linearDepth(z));
                 // acc is the mean brightness of the uncovered sky along the way (in the picture's scale before tone mapping), sun colour
                 vec3 sunTintR = uSkySunColor / max(max(uSkySunColor.r, max(uSkySunColor.g, uSkySunColor.b)), 1e-4);
                 c += sunTintR * acc * 0.8 * k * onSky;
@@ -342,8 +339,8 @@ void main() {
             vec4 e4 = inv * vec4(0.0, 0.0, -1.0, 1.0);
             vec3 eye = e4.xyz / e4.w;
             // ground level: the character's feet (this mod's Java part). Without it - the lowest of three points at the bottom of
-            // the frame; when looking up they hit the character (hips, head), the ground came out higher and at night the whole
-            // world and the sky above the horizon brightened from the mist: the same places by 25-40%, the low sky 2.5 times
+            // the frame; when looking up they can hit the character (hips, head), which puts the ground too high and brightens
+            // the night with mist
             float ground = eye.y - 2.0;
             if (uOcPlayer.w > 0.5) ground = uOcPlayer.y;
             else {
@@ -371,10 +368,10 @@ void main() {
                     dist = fd > 0.0 ? fd : 2500.0;
                     p = eye + viewRay(vUv) * dist;
                 }
-                // gaps between leaves and blades: take the depth of the surrounding leaves (3 px), otherwise a gap caught the mist of
-                // the far background and a leaf that of the near one - crowns in the mist turned into white noise. Only in a real gap
-                // (nearer on both sides, horizontally or vertically): at an ordinary edge the sky right next to the character got its
-                // distance and stayed without mist - a dark outline round the hood at dawn
+                // gaps between leaves and blades: take the depth of the surrounding leaves (3 px), otherwise a gap gets the mist of
+                // the far background and a leaf that of the near one (white noise in crowns). Only in a real gap (nearer on both
+                // sides, horizontally or vertically): at an ordinary edge the sky right next to the character would get its distance
+                // and no mist (a dark outline round the character)
                 float near4[4];
                 for (int i = 0; i < 4; i++) {
                     vec2 q = vUv + (i == 0 ? vec2(3.0 * px.x, 0.0) : i == 1 ? vec2(-3.0 * px.x, 0.0) : i == 2 ? vec2(0.0, 3.0 * px.y) : vec2(0.0, -3.0 * px.y));
@@ -384,22 +381,22 @@ void main() {
                 float gap = min(max(near4[0], near4[1]), max(near4[2], near4[3]));
                 if (gap < dist) { p = eye + normalize(p - eye) * gap; dist = gap; }
                 vec2 world = p.xz + uSceneOrigin.xz;
-                // patches move with the distance the wind has travelled: "wind x time" jumped with every gust (the mist flickered)
+                // patches move with the distance the wind has travelled, which does not jump with gusts as "wind x time" does
                 vec2 drift = uWindOffset * 0.35;
                 float blot = mix(0.35, 1.45, fbm((world - drift) * 0.025));
-                // far away the patches merge into an even layer: the sky above the horizon took noise from a point 2.5 km away, which
-                // changed with direction but hardly with height - vertical streaks like an aurora
+                // far away the patches merge into an even layer: the sky above the horizon takes noise from a point 2.5 km away, which
+                // changes with direction but hardly with height (vertical streaks)
                 blot = mix(blot, 0.9, smoothstep(150.0, 600.0, dist));
                 // the path through the mist is measured from the character's eyes (feet from this mod's Java part + 1.6 m), not from
                 // the camera: a camera behind the back drops low when looking up, right into the mist layer, and at night the whole
-                // frame brightened from the mist by ~15% (measured at new moon). Without the Java part - from the camera.
+                // frame would brighten from the mist. Without the Java part - from the camera.
                 vec3 eyeM = uOcPlayer.w > 0.5 ? uOcPlayer.xyz + vec3(0.0, 1.6, 0.0) : eye;
                 float tau = 0.0597 * k * blot * mistDepth(eyeM, p, ground);
                 float amount = (1.0 - exp(-tau)) * smoothstep(2.0, 7.0, length(p - eyeM));
                 amount = min(amount, 0.7) * (1.0 - pixRoom);
                 vec3 sky = dot(uSkyLevel, vec3(1.0)) > 0.0 ? uSkyLevel : vec3(0.55, 0.62, 0.72) * max(uSunStrength, 0.15);
                 float glow = pow(max(dot(normalize(p - eye), normalize(uSkySun)), 0.0), 6.0) * (1.0 - uNight);
-                // towards the sun the mist only brightens slightly (full scattering made a yellow wall from 15 m)
+                // towards the sun the mist only brightens slightly (full scattering makes a yellow wall)
                 vec3 sunT = uSkySunColor / max(max(uSkySunColor.r, max(uSkySunColor.g, uSkySunColor.b)), 1e-4);
                 vec3 mistC = sky * (1.05 + 0.25 * glow) * mix(vec3(1.0), sunT, 0.35 * glow);
                 c = mix(c, mistC, amount);

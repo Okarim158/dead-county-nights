@@ -40,7 +40,7 @@ end
 
 --- Sets the grid for one of True Weathers' power codes. Returns a status line, or nil for any other code.
 function P.apply(code)
-    if isClient() then return nil end
+    if isClient() or not isDebugEnabled() then return nil end
     local age = getWorld():getWorldAgeDays()
     local d = store()
     local day

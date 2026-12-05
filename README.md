@@ -6,6 +6,8 @@ clouds) and the mains power. Lamps and lit windows keep their light, and days st
 
 Steam Workshop: [Dead County Nights](https://steamcommunity.com/sharedfiles/filedetails/?id=3850612804)
 
+Technical details for developers and LLM assistants: [LLM-GUIDE.md](LLM-GUIDE.md).
+
 ## Requirements
 
 - [Project Viewpoint](https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528) 0.1.7, game Build 42.22
@@ -19,7 +21,7 @@ ZombieBuddy asks you to approve the mod's jar. On the very first start the pack 
 
 Without the Workshop: copy `Contents/mods/DeadCountyNights/common/shaderpacks/DeadCountyNights` to
 `Zomboid/viewpoint-shaderpacks/`. Without the jar the pack still works, with simpler values (no power or flashlight
-detection, no Louisville glow, no bushes in the wind).
+detection, no Louisville glow, no bushes in the wind, no Windows HDR detection).
 
 ## Performance
 
@@ -32,8 +34,12 @@ On a weaker graphics card, choose Viewpoint's Low shader pack preset or turn off
 - Passes game values to the shaders: wind, player position, room light, power and flashlight, Louisville's glow,
   nearby characters.
 - Sways bushes in the wind and lets grass and bushes part around characters.
+- Treats the land far from houses and street lamps as without power, so the wilds stay dark while the grid is up.
 - Keeps weather fog out of cellars and sewers, and keeps raindrops, vignette and grain on the screen with frame
   generation.
+- Checks whether Windows HDR is on for the game's screen (it only reads Windows' display settings), for the pack's
+  "Windows HDR" option on Auto: with HDR on, Windows shows the game with lifted, greyish darks, and the pack corrects
+  that.
 - Saves nothing besides its copy of the pack and uses no network. Its patches run only on tested Viewpoint versions.
 
 ## Building the jar
