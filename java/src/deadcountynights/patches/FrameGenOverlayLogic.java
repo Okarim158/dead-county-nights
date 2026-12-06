@@ -32,6 +32,11 @@ import org.lwjgl.opengl.GL33;
  * multiplied, as in the shader. The option values (raindrops, vignette, grain) are read from the active pack's own option
  * defines, so the effects follow the pack's settings and presets.
  *
+ * With the pack's Windows HDR option at work (On, or Auto while {@link WindowsHdrLogic} finds HDR), the copy holds the
+ * grade pass's output encoded for Windows' sRGB decoding (the end of oc_grade.frag). The effects are then worked out on
+ * the picture before that encoding and the result is encoded again, so they look on an HDR screen as they do on an
+ * ordinary one and the encoding stays the last step.
+ *
  * The raindrops are step 7f of oc_grade.frag, the same drops at the same moments: rain, the clock and the picture size
  * are read back from the grade program's uniforms, "indoors" from its ocFrame target and the depth for the third person
  * test from Viewpoint's targets. What a drop shows through it comes from the hudless copy, which is finished colour, so
@@ -50,9 +55,10 @@ public final class FrameGenOverlayLogic {
             + "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
             + "}\n";
     /** Raindrops, vignette and grain on the finished screen picture. uFx: x = vignette strength, y = grain strength x
-     *  stress (camera shake), z = frame number for the grain, w = 0. uSize: screen size in pixels. uDrops: x = raindrop
-     *  option x the lens's openness to the sky (0 = none this frame), y = rain, z = the grade pass's uTime. uGrade: the
-     *  grade pass's picture size. uCamera: near and far plane. Keep drops() in step with step 7f of oc_grade.frag. */
+     *  stress (camera shake), z = frame number for the grain, w = 1 when the picture is encoded for Windows HDR. uSize:
+     *  screen size in pixels. uDrops: x = raindrop option x the lens's openness to the sky (0 = none this frame), y = rain,
+     *  z = the grade pass's uTime. uGrade: the grade pass's picture size. uCamera: near and far plane. Keep drops() in
+     *  step with step 7f of oc_grade.frag. */
     static final String FS = """
             #version 330
             uniform sampler2D uHudless;
@@ -83,6 +89,19 @@ public final class FrameGenOverlayLogic {
             }
             vec3 lift(vec3 s, float a) {
                 return s + a * (1.0 + 0.2 * smoothstep(0.02, 0.25, dot(s, LUMA)));
+            }
+            // Windows HDR (uFx.w = 1): back from the grade pass's encoding sRGB(c^2.2) to the picture c, and there again
+            vec3 decode(vec3 v) {
+                vec3 l = mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), v));
+                return pow(l, vec3(1.0 / 2.2));
+            }
+            vec3 encode(vec3 c) {
+                vec3 l = pow(clamp(c, 0.0, 1.0), vec3(2.2));
+                return mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), l));
+            }
+            vec3 copy(vec2 uv) {
+                vec3 v = texture(uHudless, uv).rgb;
+                return uFx.w > 0.5 ? decode(v) : v;
             }
             float linearDepth(float z) {
                 float n = uCamera.x, f = uCamera.y, ndc = z * 2.0 - 1.0;
@@ -133,11 +152,11 @@ public final class FrameGenOverlayLogic {
                         if (d2 < bestD) { bestD = d2; bestDv = dv; bestR = r; bestFade = fade; }
                     }
                 if (trailA > 0.0) {
-                    vec3 trail = texture(uHudless, uv + vec2(trailDx * 1.5, 0.0) / uGrade).rgb;
+                    vec3 trail = copy(uv + vec2(trailDx * 1.5, 0.0) / uGrade);
                     c = mix(c, dim(trail, 0.96), trailA);
                 }
                 if (bestD < 1.0) {
-                    vec3 seen = texture(uHudless, uv - bestDv * bestR * 5.0 / uGrade).rgb;
+                    vec3 seen = copy(uv - bestDv * bestR * 5.0 / uGrade);
                     seen = dim(seen, mix(1.0, 0.72, smoothstep(0.5, 1.0, bestD) * smoothstep(0.2, -0.6, bestDv.y)));
                     seen = lift(seen, 0.08 * smoothstep(0.18, 0.0, length(bestDv - vec2(-0.3, 0.45))));
                     c = mix(c, seen, 0.75 * bestFade);
@@ -146,7 +165,7 @@ public final class FrameGenOverlayLogic {
             }
             void main() {
                 vec4 s = texelFetch(uHudless, ivec2(gl_FragCoord.xy), 0);
-                vec3 c = s.rgb;
+                vec3 c = uFx.w > 0.5 ? decode(s.rgb) : s.rgb;
                 if (uDrops.x > 0.0) c = drops(c, gl_FragCoord.xy / uSize);
                 vec2 q = gl_FragCoord.xy / uSize - 0.5;
                 q.x *= uSize.x / max(uSize.y, 1.0);
@@ -160,12 +179,18 @@ public final class FrameGenOverlayLogic {
                 // Pure black stays black.
                 if (uFx.x > 0.0 && max(s.r, max(s.g, s.b)) > 0.5 / 255.0)
                     c += (pixelNoise(ivec2(gl_FragCoord.xy), 0, 11) + pixelNoise(ivec2(gl_FragCoord.xy), 0, 12) - 1.0) / 255.0;
-                fragColor = vec4(max(c, 0.0), s.a);
+                c = max(c, 0.0);
+                fragColor = vec4(uFx.w > 0.5 ? encode(c) : c, s.a);
             }
             """;
     static final Pattern VIGNETTE = Pattern.compile("#define OPTION_OC_VIGNETTE ([-0-9.eE]+)");
     static final Pattern GRAIN = Pattern.compile("#define OPTION_OC_GRAIN ([-0-9.eE]+)");
     static final Pattern LENS_DROPS = Pattern.compile("#define OPTION_OC_LENS_DROPS ([-0-9.eE]+)");
+    /** The Windows HDR choice: the chosen index and the indices of On and Off. A pack without it encodes nothing. */
+    static final Pattern HDR = Pattern.compile("#define OPTION_OC_HDR (\\d+)");
+    static final Pattern HDR_ON = Pattern.compile("#define OPTION_OC_HDR_ON (\\d+)");
+    static final Pattern HDR_OFF = Pattern.compile("#define OPTION_OC_HDR_OFF (\\d+)");
+    static final int HDR_AUTO = 0, HDR_ALWAYS = 1, HDR_NEVER = 2;
     /** Below this rain the grade pass draws no drops either (step 7f). */
     static final float DROPS_RAIN = 0.05f;
 
@@ -179,6 +204,7 @@ public final class FrameGenOverlayLogic {
     static int program, locHudless, locSize, locFx, locOcFrame, locDepth, locDrops, locGrade, locCamera, vao, frameNo, sampler;
     static Object definesOf;
     static float vignette = 0.2f, grain = 0.02f, lensDrops = 0.5f;
+    static int hdrMode = HDR_NEVER;
     static long drawn;
 
     /** What the raindrops need from Viewpoint, resolved once; dropsFailed leaves only the raindrops out. */
@@ -267,7 +293,9 @@ public final class FrameGenOverlayLogic {
             float grainNow = grain * stress;
             dropsThisFrame();
             if (vignette <= 0.0f && grainNow <= 0.0f && dropsNow <= 0.0f) return;
-            draw((Integer) hudless.invoke(gen), screenWidth.getInt(gen), screenHeight.getInt(gen), grainNow);
+            // On Auto, what the grade pass was given this frame
+            boolean hdr = hdrMode == HDR_ALWAYS || (hdrMode == HDR_AUTO && WindowsHdrLogic.sent > 0.5f);
+            draw((Integer) hudless.invoke(gen), screenWidth.getInt(gen), screenHeight.getInt(gen), grainNow, hdr);
             drawn++;
         } catch (Throwable t) {
             fail(t);
@@ -307,7 +335,7 @@ public final class FrameGenOverlayLogic {
             rain = Math.min(Math.max(rain, 0.0f), 1.0f);
             if (rain <= DROPS_RAIN) return;
             // as the shader: under a roof outdoors (a porch, a gazebo) the lens stays dry. Viewpoint's eye openness is 1
-            // under open sky, 0.8 under a roof, 0.5 in a room; 0 or less (not known yet, or no such uniform): as before
+            // under open sky, 0.8 under a roof, 0.5 in a room; 0 or less (not known yet, or no such uniform): the lens counts as open
             float eye = locEyeSky < 0 ? 0.0f : GL20.glGetUniformf(id, locEyeSky);
             float t = Math.min(Math.max((eye - 0.82f) / 0.13f, 0.0f), 1.0f);
             float open = eye > 0.0f ? t * t * (3.0f - 2.0f * t) : 1.0f;
@@ -358,6 +386,9 @@ public final class FrameGenOverlayLogic {
         vignette = number(VIGNETTE, d, 0.2f);
         grain = number(GRAIN, d, 0.02f);
         lensDrops = number(LENS_DROPS, d, 0.5f);
+        float chosen = number(HDR, d, -1.0f);
+        hdrMode = chosen < 0.0f || chosen == number(HDR_OFF, d, -1.0f) ? HDR_NEVER
+                : chosen == number(HDR_ON, d, -1.0f) ? HDR_ALWAYS : HDR_AUTO;
     }
 
     static float number(Pattern p, String text, float fallback) {
@@ -370,7 +401,7 @@ public final class FrameGenOverlayLogic {
         }
     }
 
-    static void draw(int texture, int w, int h, float grainNow) {
+    static void draw(int texture, int w, int h, float grainNow, boolean hdr) {
         if (program == 0) build();
         // what the game's UI expects afterwards
         int prog = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
@@ -402,7 +433,7 @@ public final class FrameGenOverlayLogic {
             GL33.glBindSampler(0, sampler);
             GL20.glUniform1i(locHudless, 0);
             GL20.glUniform2f(locSize, w, h);
-            GL20.glUniform4f(locFx, vignette, grainNow, (float) (frameNo++ & 0xffff), 0.0f);
+            GL20.glUniform4f(locFx, vignette, grainNow, (float) (frameNo++ & 0xffff), hdr ? 1.0f : 0.0f);
             GL20.glUniform3f(locDrops, dropsNow, dropsRain, dropsTime);
             if (withDrops) {
                 GL13.glActiveTexture(GL13.GL_TEXTURE1);

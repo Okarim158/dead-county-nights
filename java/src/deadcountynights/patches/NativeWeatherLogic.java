@@ -6,10 +6,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
- * The weather signals the pack used to get only from True Weathers, worked out from the game and from Viewpoint, so the
- * pack looks the same without that mod (True Weathers, when it runs, still adds its own on top: the shaders take the
- * larger of the two). Set as uOcWeather (x storm, y blizzard, z approaching front, w lightning flash, each 0..1) by
- * {@link OvercastWindLogic} on every program that declares it; without this mod's Java part the uniform stays 0.
+ * Weather signals worked out from the game and from Viewpoint, so the pack looks the same without True Weathers (True
+ * Weathers, when it runs, still adds its own on top: the shaders take the larger of the two). Set as uOcWeather
+ * (x storm, y blizzard, z approaching front, w lightning flash, each 0..1) by {@link OvercastWindLogic} on every
+ * program that declares it; without this mod's Java part the uniform stays 0.
  *
  * Read in Daylight.prepare (called from {@link NativeWeather}), on the game's thread,
  * after Viewpoint's Weather.snapshot has put the frame's lightning into the scene and Atmosphere.apply its weather:
@@ -25,7 +25,7 @@ import java.lang.reflect.Method;
  * not on and the game's strikes reach neither Viewpoint nor the pack. Until Viewpoint has shown that it gets them
  * ({@link #viewpointStruck}, from NativeWeather.Struck), the flash is therefore also taken from the game's own lightning
  * for the player (ThunderStorm's lightning info: its strength, fading as the game's own flash fades), the larger of the
- * two. Once Viewpoint has had a strike, its value alone is used, as before.
+ * two. Once Viewpoint has had a strike, its value alone is used.
  *
  * While {@link #HIDE_CLOUD_LIGHTNING_GLOW} is true, SceneData.lightning is set to 0 for this frame once read: Viewpoint's
  * cloud program (uLightning) lights the clouds with a glow around the brightest strike, 900 m above it, which wanders
@@ -68,9 +68,8 @@ public final class NativeWeatherLogic {
 
     /** The game's own lightning flash for the local player, 0..1: the strike's strength while the game applies its
      *  lightning, fading as the game's flash fades (ThunderStorm.update: lightningMod runs 0 to 1 over the flash).
-     *  The fade goes with the fourth power of what is left of the game's flash: followed linearly the sky stayed above
-     *  half the flash for about a second and dimmed over 1.6 s like a lamp going out; this way it is above half for
-     *  about a quarter of a second and then fades out, like Viewpoint's own flash. */
+     *  The fade goes with the fourth power of what is left of the game's flash, so the sky stays above half the flash
+     *  for about a quarter of a second and then fades out, like Viewpoint's own flash, not like a lamp going out. */
     static float gameFlash(Object cm) {
         if (gameFailed || cm == null) return 0f;
         try {

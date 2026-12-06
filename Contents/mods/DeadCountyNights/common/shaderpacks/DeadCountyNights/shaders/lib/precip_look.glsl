@@ -2,10 +2,10 @@
 #define VIEWPOINT_PRECIP_LOOK
 // Copyright (C) 2026 Okarim
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dead County Nights - the look of falling rain and snow (replaces Viewpoint's lib/precip_look.glsl). Original code,
-// GPL v3. Viewpoint draws every drop/flake as a small quad and asks this file for the sizes (constants and functions
-// below, used by precip.vert) and for the pixel colour (precipLook, used by precip.frag).
-// Modes: 0 raindrop (streak), 1 snowflake, 2 splash crown (Viewpoint 0.1.7 draws no flat splash ring any more).
+// Dead County Nights - the look of falling rain and snow (replaces Viewpoint's lib/precip_look.glsl). Viewpoint
+// draws every drop/flake as a small quad and asks this file for the sizes (constants and functions below, used by
+// precip.vert) and for the pixel colour (precipLook, used by precip.frag).
+// Modes: 0 raindrop (streak), 1 snowflake, 2 splash crown (Viewpoint 0.1.7 draws no flat splash ring).
 
 uniform vec2 uViewport;
 
@@ -23,7 +23,7 @@ float precipBrightness(bool snow, float random) { return snow ? 1.05 : 0.75 + 0.
 vec3 precipStreak(vec3 fall) { return fall; }
 
 // How much of a raindrop shows (Viewpoint 0.1.7 asks this per drop, from its distance and how strongly lamps light it
-// against the sky). This pack's drop opacity was tuned with every drop fully counted, so every drop stays fully seen.
+// against the sky). This pack's drop opacity assumes every drop is fully counted, so every drop stays fully seen.
 float precipSeen(float dist, float lampsOverSky) { return 1.0; }
 
 // scattering of lamp light in drops: strongly forward (against the light), weaker backwards
@@ -69,11 +69,11 @@ vec4 plFlake(vec2 local, float fade, vec3 light, vec3 glint, float seed) {
     return plOut(color, a);
 }
 
-// splash crown: only droplets thrown upwards (a water wall looked like a transparent cup up close)
+// splash crown: only droplets thrown upwards (a water wall looks like a transparent cup up close)
 vec4 plCrown(vec2 local, float fade, vec3 light, vec3 glint, float life, float seed) {
     float h = local.y * 0.5 + 0.5;                                   // 0 = ground, 1 = top
     float top = 0.35 + 0.65 * sin(min(life, 1.0) * 3.1416);          // the crown rises and falls
-    float wall = 0.0;                                                // no wall: up close it looked like a transparent cup
+    float wall = 0.0;                                                // no wall (see above)
     float drops = 0.0;
     for (int i = 0; i < 5; i++) {
         float fi = float(i);

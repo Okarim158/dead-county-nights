@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Okarim
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dead County Nights - the night sky at a quarter of the screen's resolution, read by oc_grade (step 7c) with the
-// texture's own smoothing. Original code, GPL v3.
+// texture's own smoothing.
 // Everything here is smooth across the screen, so it does not need every pixel: the Milky Way's glow from a model of the
-// Galaxy (tools/milky_way.py) and how clear the sky is in front of it. Computed in oc_grade for every pixel it cost
-// ~0.15 ms (a 256 x 48 map read 32 times per pixel and 8 directions of the sky compared per pixel), and the clear-sky
-// test followed the edges of Viewpoint's clouds pixel by pixel: the band ended at a cloud in a sharp wedge.
+// Galaxy (tools/milky_way.py) and how clear the sky is in front of it. The costly parts (a 256 x 48 map read 32 times and
+// 8 directions of the sky compared per texel) run on a sixteenth of the pixels, and the clear-sky test does not follow
+// the edges of Viewpoint's clouds pixel by pixel (the band would end at a cloud in a sharp wedge).
 // Output (rgba16f, 1/4 of the screen): r = Milky Way glow (screen scale, without colour), g = density of the band's faint
 // stars 0..1, b = clear sky x weight, a = weight (the part of the texel that is sky; 0 = only the world). oc_grade
 // divides the smoothed b by a, so the world round the sky (trees, roofs) does not count as cloud.
@@ -333,8 +333,8 @@ float milkyTexel(int x, int y) {
     return float((ocMilkyWord(w) >> uint(5 * (i - w * 6))) & 31u) / 31.0;   // gamma 2.2 (a "screen" value)
 }
 
-// the map between texels: bilinear (4 texels) and a cubic B-spline (16 texels, smooth: with bilinear the visible glow of
-// step 10 had the map's straight facets and polygon corners)
+// the map between texels: bilinear (4 texels) and a cubic B-spline (16 texels, smooth: bilinear shows the map's straight
+// facets and polygon corners in the visible glow of step 10)
 float milkyBilinear(vec2 uv) {
     vec2 f = fract(uv); ivec2 i0 = ivec2(floor(uv));
     return mix(mix(milkyTexel(i0.x, i0.y), milkyTexel(i0.x + 1, i0.y), f.x),
@@ -373,7 +373,7 @@ vec2 milkyWay(vec3 e) {
     vec2 g = vec2(l, radians(b));
     float lD = degrees(l);
     // the bright star clouds the map is too coarse for: the broad glow of the bulge round the centre (Sagittarius) and the
-    // Scutum cloud - without them the band narrowed to a point low in the south and read as a beam
+    // Scutum cloud - without them the band narrows to a point low in the south and reads as a beam
     lum += 0.14 * exp(-0.5 * ((lD / 14.0) * (lD / 14.0) + (b / 9.0) * (b / 9.0)))
          + 0.06 * exp(-0.5 * (((lD - 27.0) / 5.0) * ((lD - 27.0) / 5.0) + ((b + 1.5) / 3.0) * ((b + 1.5) / 3.0)));
     // structure below the map's resolution: star clouds (brighter stretches, warped so they do not repeat) and soft,
@@ -393,8 +393,8 @@ vec2 milkyWay(vec3 e) {
                * (0.6 + 0.4 * fbm(g * 14.0 + warp));
     float x = (0.7 * lum + 0.3 * wide) * (0.6 + 0.8 * clouds) * (1.0 - 0.35 * dust);
     // the eye compresses the band's range: the arms far from the centre (Cygnus, Cassiopeia, overhead in summer) stay
-    // visible next to the bright core low in the south (with the map's own range the zenith looked almost empty).
-    // The faintest part fades out softly and unevenly: the map's last step (1/31) ended the band in a hard edge
+    // visible next to the bright core low in the south (with the map's own range the zenith looks almost empty).
+    // The faintest part fades out softly and unevenly: the map's last step (1/31) alone would end the band in a hard edge
     float glow = pow(max(x, 0.0), 0.8) * smoothstep(0.0, 0.09, x * (0.6 + 0.8 * fbm(g * 11.0 + 4.4))) * (1.0 - 0.8 * rift);
     // faint stars: clustered in the star clouds, few in the rift and the dust, more where the band is bright
     float dens = clamp(1.7 * glow, 0.0, 1.0) * (0.45 + 1.1 * smoothstep(0.35, 0.75, clouds)) * (1.0 - 0.8 * rift) * (1.0 - 0.4 * dust);
@@ -436,20 +436,17 @@ void main() {
         // the clear sky to compare with: the same height above the horizon +-10...49 deg to the sides (the night sky is
         // brighter near the horizon); each direction as the darkest of up to three sky points 3 px apart, so a star does
         // not count (a point on a tree or a roof does not count either). Directions on Viewpoint's own Milky Way are left
-        // out (nearly, if this texel is on the band too): the band is ~2-2.6x brighter than the sky beside it, and as the
-        // reference it made the sky next to the band and the dark lanes in it pass for a cloud, so the stars, the band
-        // and its grain were cut there and the holes came and went as the camera turned. Of the rest (this texel
-        // included) the reference is the value a quarter of the way down from the brightest: a cloud must cover about
-        // three quarters of the directions before it passes for the clear sky (the middle value of round 2 let a cloud
-        // over five of nine directions through, and the stars shone on it). The quarter is read through a window one
-        // direction wide, so a direction coming on screen or behind a tree moves the reference a little, not by a whole
-        // rank; directions near the frame's edge fade in. With one or two directions on the screen it is the brighter
-        // of them, with none there is nothing to compare with and the texel counts as clear.
-        // Measured on 2 December 2026 (new moon, clear, the field at 10909,9946; sky masked over a yaw sweep across the
-        // band): round 2 0-3.8 %, now 0-1.9 %. Large synthetic clouds (three round clouds 40 deg across, half the light):
-        // cloud left unmasked 61-100 % of it before, 6-80 % now, the most where a cloud lies on the band (a cloud letting
-        // half the light through is brighter there than the clear sky beside the band). A cloud bigger than about three
-        // quarters of the directions still passes for clear sky.
+        // out (nearly, if this texel is on the band too): the band is brighter than the sky beside it, and as the
+        // reference it would make the sky next to the band and the dark lanes in it pass for a cloud, so the stars and
+        // the band would be cut there as the camera turns. Of the rest (this texel included) the reference is the value
+        // a quarter of the way down from the brightest: a cloud must cover about three quarters of the directions before
+        // it passes for the clear sky (with the middle value a cloud over five of nine directions passes). The quarter
+        // is read through a window one direction wide, so a direction coming on screen or behind a tree moves the
+        // reference a little, not by a whole rank; directions near the frame's edge fade in. With one or two directions
+        // on the screen it is the brighter of them, with none there is nothing to compare with and the texel counts as
+        // clear. Limits: a cloud lying on the band is masked less (letting half the light through, it is brighter there
+        // than the clear sky beside the band), and a cloud bigger than about three quarters of the directions still
+        // passes for clear sky.
         vec3 r0 = viewRay(vUv);
         float bandHere = vpBand(r0);
         float Lr[9], Wr[9];

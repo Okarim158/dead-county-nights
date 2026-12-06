@@ -30,7 +30,8 @@ public final class OvercastWindLogic {
      *  oc_grade's night: a room lit only by a floor lamp went black away from the lamp, and the frame alone can't tell
      *  a lit room from a dark one (Viewpoint's eye adapts to both). */
     static final String ROOM_LIGHT = "uOcRoomLight";
-    /** 1 while the mains power reaches the player's square, 0 once it is off: for oc_grade's smaller sight radius in the
+    /** Mains power round the player, 0..1 ({@link LocalPowerLogic}): 1 among houses while the power reaches the player's
+     *  square, 0 once it is off and in a forest or a field far from houses: for oc_grade's smaller sight radius in the
      *  dark of a moonless night without power (the frame can't tell a town with power from one without, away from its lamps). */
     static final String GRID_POWER = "uOcGridPower";
     /** 1 while the player has a flashlight on (an item with a cone in the hands or on the belt): oc_grade keeps the beam on
@@ -78,7 +79,7 @@ public final class OvercastWindLogic {
     static Method cellInstance, lampposts, gridSquare;
     static Method forwardDir, vectorX, vectorY;
     static Field roomLights, roomLightOn, lampOn, lampX, lampY, lampZ;
-    static boolean roomFailed, frameGenFailed;
+    static boolean roomFailed, frameGenFailed, hdrFailed;
     static FloatBuffer moverBuffer, trailBuffer, fireBuffer;
     static Method hand1, hand2, fullType, emitting;
     static Method setInt, setVec4s, objectList, posX, posY, posZ, isDead, isInvisible, vehicle;
@@ -135,6 +136,14 @@ public final class OvercastWindLogic {
                 } catch (Throwable t) {
                     frameGenFailed = true;
                     System.out.println("[Dead County Nights] screen effects with frame generation off: " + t);
+                }
+            }
+            if (!hdrFailed && (Boolean) has.invoke(program, WindowsHdrLogic.UNIFORM)) {
+                try {
+                    set1.invoke(program, WindowsHdrLogic.UNIFORM, WindowsHdrLogic.value());
+                } catch (Throwable t) {
+                    hdrFailed = true;
+                    System.out.println("[Dead County Nights] Windows HDR check off: " + t);
                 }
             }
             if (!moversFailed && (Boolean) has.invoke(program, FIRE_COUNT)) {
@@ -254,7 +263,7 @@ public final class OvercastWindLogic {
             float pz = (Float) posZ.invoke(player);
             playerAt = new float[]{(float) (-px - ox), (float) (pz * LEVEL_H - oy), (float) (-py - oz)};
             if (!roomFailed) roomLight = roomLightOf(player);
-            if (!powerFailed) gridPower = gridPowerOf(player);
+            if (!powerFailed) gridPower = gridPowerOf(player, px, py);
             CityGlowLogic.update(px, py);
             if (!flashFailed) flashlight = flashlightOf(player);
             long now = System.nanoTime();
@@ -396,13 +405,13 @@ public final class OvercastWindLogic {
     }
 
     /** See GRID_POWER. Off the map (no square) the last value stays. */
-    static float gridPowerOf(Object player) {
+    static float gridPowerOf(Object player, float px, float py) {
         try {
             if (hasGridPower == null) hasGridPower = Class.forName("zombie.iso.IsoGridSquare").getMethod("hasGridPower");
             if (currentSquare == null) currentSquare = Class.forName("zombie.iso.IsoMovingObject").getMethod("getCurrentSquare");
             Object here = currentSquare.invoke(player);
             if (here == null) return gridPower;
-            return (Boolean) hasGridPower.invoke(here) ? 1.0f : 0.0f;
+            return LocalPowerLogic.update(px, py, (Boolean) hasGridPower.invoke(here));
         } catch (Throwable t) {
             powerFailed = true;
             System.out.println("[Dead County Nights] mains power for the shaders off: " + t);

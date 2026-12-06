@@ -1,0 +1,106 @@
+# Dead County Nights: guide for LLM assistants and developers
+
+Technical notes for anyone (person or LLM) changing this repository. Player-facing information is in
+[README.md](README.md) and on the Workshop page.
+
+## What this is
+
+- A shader pack for Project Viewpoint 0.1.7 (Project Zomboid Build 42.22) plus a small Java part loaded by ZombieBuddy.
+- The pack is built on Viewpoint's default pack (`base=default` in `pack.properties`). Light, shadows, sky and cloud
+  shapes are Viewpoint's; the pack changes colour and tone, adds the night (darkness, night sky, Louisville glow),
+  fog, mist, raindrops on the view and other screen effects. No Viewpoint files are in this repository.
+- Without the Java part the pack still runs: the uniforms the jar sets stay 0 and every shader falls back to simpler
+  values (no power or flashlight detection, no Louisville glow, mist and sight distance from the camera, not the player).
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `Contents/mods/DeadCountyNights/42/mod.info` | mod id `DeadCountyNights`, `require=\ZombieBuddy,\Viewpoint` |
+| `Contents/mods/DeadCountyNights/42/media/java/client/DeadCountyNights.jar` | the built jar (committed) |
+| `Contents/mods/DeadCountyNights/common/shaderpacks/DeadCountyNights/pack.properties` | options, labels, tooltips, presets |
+| `.../shaders/oc_grade.frag` | the main post pass: colour, night, darkness, fog, lightning, drops, vignette and grain |
+| `.../shaders/oc_air.frag` | extra full-screen pass ("Air and weather effects"): grime, detail, wet ground, haze, sun rays, ground mist |
+| `.../shaders/oc_sky.frag`, `oc_frame.frag` | night sky (stars, Milky Way) and the frame measurements other passes read |
+| `.../shaders/oc_glow.frag`, `oc_glow_h.frag`, `oc_glow_v.frag` | the glow of lamps and lit windows in dense fog at night (quarter resolution) |
+| `.../shaders/lib/` | shared GLSL: looks (`oc_look.glsl`), distance, plant sway (`oc_wave.glsl`), precipitation look |
+| `java/src/deadcountynights/` | `Main`, `PackInstaller`, `ViewpointVersion`, `patches/` |
+| `java/build.sh` | builds the jar |
+| `tools/` | generators for the Milky Way map and the bright-star table ([tools/README.md](tools/README.md)) |
+| `scripts/workshop.sh` | assembles a Workshop upload folder from the committed files |
+| `workshop/` | Workshop page: `workshop.txt`, `description.bbcode`, title, tags, preview, screenshots |
+
+## oc_grade.frag
+
+The pass is a numbered list of steps (`// 1.`, `// 1b2.`, `// 7g3.` and so on), applied in file order. The numbers are
+labels, not a strict sequence (7e stands before 7d); other files refer to them (e.g. `FrameGenOverlayLogic.java`
+repeats step 7f), so do not renumber. Main groups: 0–1d distance, fog and sky; 2–5 mood, colour, warmth, night tint;
+6–7j real darkness, eyes in the dark, night sky, lightning, drops, the floor of the night, the look; 8 vignette and
+grain; 9–10d the game's screen contrast and what must survive it (Milky Way, horizon glow, dusk sky, glow in fog). The
+Windows HDR encoding (option `ocHdr`, see below) is the very last step and must stay after everything else.
+
+## The Java part
+
+`PackInstaller` copies the pack to `Zomboid/viewpoint-shaderpacks/DeadCountyNights` (Viewpoint reads packs only from
+there). It recognises its own copy by the first line of `pack.properties` and restores it on every start; a folder
+whose first line was changed counts as hand-made and is left alone.
+
+`ViewpointVersion` applies the patches only on versions listed in `ViewpointVersion.TESTED` (now 0.1.7). On any other
+version they stay off and the log says so. Patches (`patches/`, each `X` with its logic in `XLogic`, because the patch
+code is pasted into Viewpoint's classes and may only call public methods):
+
+| Patch | What it does |
+|---|---|
+| `OvercastWind` | sets the pack's uniforms on every program that declares them (list below) |
+| `OvercastSway` | injects `lib/oc_wave.glsl` into Viewpoint's vegetation shader: bushes in the wind, plants parting around characters |
+| `BushFoliage` | gives bush meshes foliage normals so they take light like leaves and can sway |
+| `CityGlowLogic` | direction and strength of Louisville's glow (`uOcCity`) |
+| `LocalPowerLogic` | mains power round the player (`uOcGridPower`): the grid at the player's square, full within 40 squares of a building or 16 of a lit street lamp, none beyond 90 and 30, so the wilds stay dark while the grid is up |
+| `NativeWeather` | storm, lightning and approaching fronts from the game's own weather (without True Weathers) |
+| `UndergroundAir` | below ground, Viewpoint builds the frame's air as if there were no fog; True Weathers' softened sun shadows do not light cellars |
+| `FrameGenOverlay` | with Viewpoint's frame generation, draws raindrops, vignette and grain after Viewpoint's copy of the picture, so they stay on the screen; with the Windows HDR encoding on, it decodes the copy, adds them and encodes again |
+| `WindowsHdrLogic` | not a patch: whether Windows HDR is on for the game's screen (`uOcHdr`), checked on its own low-priority thread every few seconds through JNA (shipped with the game): user32 `QueryDisplayConfig` and `DisplayConfigGetDeviceInfo` for the monitor of the game window; one log line per result |
+
+Uniforms set by the jar (0 without it): `uOcGridPower` (mains power round the player, 0 to 1, see `LocalPowerLogic`), `uOcFlashlight`, `uOcRoomLight`
+(lit share of the player's room, -1 outdoors), `uOcPlayer` (position, w = valid), `uOcCity`, `uOcWeather`,
+`uOcFires`/`uOcFireCount` (lit torches from the Dead County mod), `uOcFrameGen`, `uOcHdr` (1 while Windows HDR is on
+for the game's screen), plus wind and nearby characters (up to 16 within 30 squares). The jar saves nothing besides its
+copy of the pack and uses no network; for `uOcHdr` it only reads Windows' display configuration.
+
+## Options and presets
+
+All options are in `pack.properties`, each with a label and a tooltip shown in Viewpoint's pack settings. Keep the
+tooltips in plain English and describe what the player sees. `option.<key>.preset.low=` and `.preset.potato=` set the
+values for Viewpoint's Low and Potato shader pack presets; Potato is not selectable in Viewpoint 0.1.7's menu, so player
+texts mention only Low. `ocLook` (Default, Silent County, Kinder Nights, Blackout) is `kept=true`: choosing a quality
+preset keeps the player's look.
+
+`ocHdr` ("Windows HDR": Auto, On, Off; default Auto, `kept=true`) is for Windows HDR, which shows an SDR game through
+the piecewise sRGB curve; the pack is tuned on screens that behave like gamma 2.2, and the sRGB curve lifts near-black
+(a new-moon night several times brighter). The last lines of `oc_grade.frag` then output `sRGB(c^2.2)` (exact,
+piecewise) plus a static dither just under one 8-bit step, so the screen shows the gamma 2.2 brightness. Auto applies
+it while `uOcHdr` is 1 (no jar: never); with Auto on an SDR screen and with Off the output is the same as without the
+option. A choice is a compile-time define (Viewpoint makes only number options live), so changing it recompiles the
+pack. The game's UI is drawn after the pack and is not encoded.
+
+True Weathers & Lighting is optional. On 0.1.7 the pack uses its clouds, fog, storms, wet ground and wind, and its
+`gameDay` and `twilight` options. Do not describe the rest of its options to players.
+
+## Building and releasing
+
+```sh
+JDK=/path/to/jdk ZB=/path/to/ZombieBuddy.jar PZJAR=/path/to/projectzomboid.jar bash java/build.sh
+bash scripts/workshop.sh <empty folder>
+```
+
+`build.sh` compiles with `-Xlint:all` (JDK 25+, ZombieBuddy and `projectzomboid.jar` at compile time only) and writes
+the jar into the mod folder. `workshop.sh` copies `workshop/workshop.txt`, `workshop/preview.png` and the git-tracked
+files under `Contents/`; it takes the jar from `HEAD` and refuses to run with uncommitted changes. Set `CHECK="<command>"`
+to run a check on the result (the target folder is passed as its last argument).
+
+## Conventions
+
+- Comments in code say why, in the present tense. No dates, test measurements, test locations or change history in
+  comments; that belongs in commit messages.
+- English everywhere in the repository. GPL-3.0-or-later; every source file starts with the copyright and SPDX lines.
+- Change the look only with screenshots in the same place, time and weather, with True Weathers and without.

@@ -24,7 +24,8 @@ import me.zed_0xff.zombie_buddy.Patch;
  * there are no such torches and the fire list stays empty.
  *
  * With Viewpoint's frame generation on, the grade pass also gets uOcFrameGen (see {@link FrameGenOverlay}): its
- * vignette and grain are then drawn after Viewpoint's copy of the picture without the HUD.
+ * vignette and grain are then drawn after Viewpoint's copy of the picture without the HUD. It also gets uOcHdr, whether
+ * Windows HDR is on for the game's screen ({@link WindowsHdrLogic}), for the Auto setting of the Windows HDR option.
  *
  * Setting a uniform is idempotent: if another mod loads its own copy of these patches, both write the same values
  * into the same uniforms. Each copy keeps its own clock ({@link OvercastWindLogic#START}), started by the same first

@@ -3,8 +3,7 @@
 // Copyright (C) 2026 Okarim
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dead County Nights - Viewpoint's floor plan and the position of scene points (shared by oc_frame and oc_grade).
-// Original code, GPL v3. The including file declares before it: uDepth, uCamera, uFloorPlan, uPlanCorner, uSceneOrigin
-// and linearDepth().
+// The including file declares before it: uDepth, uCamera, uFloorPlan, uPlanCorner, uSceneOrigin and linearDepth().
 // Floor plan (Viewpoint's data, our own reading): channel r = known square (bit 30), g = exists (bit 0) / outdoor part
 // (bit 7). A square is "in a building" when it exists, is not outdoor and has something above it (ceiling, roof).
 // Floor from height: 1 floor = sqrt(6) scene units. Floors and ceilings lie exactly on the boundary between floors, so a
@@ -40,8 +39,8 @@ vec3 scenePos(vec2 uv, float zz) {
     vec4 w = gInv * vec4(uv * 2.0 - 1.0, zz * 2.0 - 1.0, 1.0);
     return w.xyz / w.w;
 }
-// point moved ~0.35 towards the camera: walls lie on square boundaries and without it a wall pixel jumped between the
-// room and the outdoors (vertical brightness seams with a dotted transition)
+// point moved ~0.35 towards the camera: walls lie on square boundaries, and without it a wall pixel jumps between the
+// room and the outdoors (vertical brightness seams)
 vec3 scenePosIn(vec2 uv, float zz) {
     vec4 w = gInv * vec4(uv * 2.0 - 1.0, zz * 2.0 - 1.0, 1.0);
     vec4 e = gInv * vec4(uv * 2.0 - 1.0, -1.0, 1.0);

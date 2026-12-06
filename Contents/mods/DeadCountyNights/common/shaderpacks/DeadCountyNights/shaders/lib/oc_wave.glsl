@@ -2,7 +2,7 @@
 #define OC_WAVE
 // Copyright (C) 2026 Okarim
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dead County Nights - plants sway in the wind. Original code, GPL v3. The call is injected into Viewpoint's
+// Dead County Nights - plants sway in the wind. The call is injected into Viewpoint's
 // lib/mesh_vertex.glsl by this mod's Java part (DeadCountyNights.jar); the pack contains no Viewpoint files.
 // The root stays put, higher up the bend grows: a steady lean with the wind, gust waves travelling with the wind through
 // grass and bushes, and a fine flutter of the leaves.
@@ -30,11 +30,10 @@ uniform int uOcMoverCount;
 // A bush or grass leans away from a character standing in it or walking through it, and trembles while they move - as in
 // the 2D game, where a bush shakes when someone walks through it (zombies too: the rustle gives away that something is in
 // the bushes). Direction and distance are measured from the plant's root, not from the vertex: the whole bush tilts as one
-// body. Pushing vertices away from the character opened a crater with a visible middle in 3D bushes (a hollow shell).
+// body (pushing single vertices away from the character would open a crater in a 3D bush).
 // A plant remembers nothing between frames, so its memory is the character's trail: the distance is measured to the
 // segment from the character to the trailing point, and the reaction fades along it. A runner passing a bush tilts it over
-// 0.3 s instead of 0.1 s, the tilt keeps pointing away from the path instead of whipping round as they go by, and it
-// dies out over the next 0.6 s instead of ending the moment they are a metre further.
+// ~0.3 s, the tilt keeps pointing away from the path as they go by, and it dies out over the next ~0.6 s.
 // Works regardless of the swaying option (it is a gameplay cue, not decoration).
 vec3 ocPush(vec2 cell, vec3 origin, vec3 pos, vec3 foot, float h) {
     vec3 root = vec3(cell.x + foot.x, origin.y + foot.y + uSceneOrigin.y, cell.y + foot.z);
@@ -54,9 +53,9 @@ vec3 ocPush(vec2 cell, vec3 origin, vec3 pos, vec3 foot, float h) {
         float inside = (1.0 - smoothstep(0.3, 1.0 + 0.6 * go, r)) * (1.0 - smoothstep(0.0, 1.0, s));
         if (inside <= 0.0) continue;
         vec2 away = r > 1.0e-3 ? d / r : vec2(0.7071, 0.7071);
-        // lean away from the character, a few cm; a character right in the middle of a bush does not tilt it any way. Stronger
-        // (12-20 cm and a 5 cm tremble) made a hedge of many tiles wobble like jelly. The same at any speed: at a run the
-        // same tilt comes and goes in a fraction of a second, more of it reads as a jump.
+        // lean away from the character, a few cm (more makes a hedge of many tiles wobble like jelly); a character right in
+        // the middle of a bush does not tilt it any way. The same at any speed: at a run the tilt comes and goes in a
+        // fraction of a second, and more of it reads as a jump.
         float lean = smoothstep(0.05, 0.35, r) * inside * 0.04;
         // tremble ~3.7 Hz (an integer multiple of 2pi/10000 s as in ocSway), the phase changes slowly across the bush
         float shake = sin(uOcTime * (36608.0 * 6.2831853 / 10000.0) + dot(cell + pos.xz, vec2(2.1, 1.7)));
@@ -69,10 +68,11 @@ vec3 ocPush(vec2 cell, vec3 origin, vec3 pos, vec3 foot, float h) {
 
 // Viewpoint draws a near tree (without a 3D tree mod) as plant cards: the trunk with its branches, and the leaves (the
 // tree's attached sprite) as a second card on the same planes (WorldMesher.plantParts). Viewpoint 0.1.7 leans them a
-// little in the wind itself, and its shadow pass (shadow.vert) never sees our sway: a swaying crown moved through its own
-// fixed shadow, and the bend, not linear across a card, pulled the leaf card off the branch card - leaves and branches flickered over each other in
-// the wind. Trees are the plant cards with neither FLAG_GRASS nor FLAG_FACING (TileMeshes.plantFlags, Cook.plant): they
-// stay still. 3D tree mods (TREE in 3D) draw trees as models with their own wind, in both passes.
+// little in the wind itself, and its shadow pass (shadow.vert) never sees our sway: a swaying crown would move through
+// its own fixed shadow, and the bend, not linear across a card, would pull the leaf card off the branch card (leaves and
+// branches flicker over each other in the wind). Trees are the plant cards with neither FLAG_GRASS nor FLAG_FACING
+// (TileMeshes.plantFlags, Cook.plant): they stay still. 3D tree mods (TREE in 3D) draw trees as models with their own
+// wind, in both passes.
 bool ocTreeCard() {
     if (uPlants == 0) return false;
     int flags = floatBitsToInt(texelFetch(uPlantSlots, (gl_VertexID / PLANT_VERTICES) * PLANT_TEXELS + 1).y);
@@ -102,13 +102,12 @@ vec3 ocSway(vec3 origin, vec3 pos, vec3 foot) {
     float w = clamp(speed / 8.0, 0.0, 1.0);                   // 0 = calm, 1 = strong wind (~8 m/s)
     vec2 dir = speed > 1.0e-3 ? air / speed : vec2(0.7071, 0.7071);
     float gust = clamp(uOcWind.z, 0.0, 1.0);
-    // each plant its own phase, from where it stands in the world. It came from origin, which follows the camera: a walking
-    // player gave every plant of a mesh a new random phase each half square, and all of them jumped at once.
+    // each plant its own phase, from where it stands in the world (not from origin, which follows the camera: every plant
+    // of a mesh would get a new phase each half square the player walks, and all of them would jump at once).
     vec2 plantAt = mod(floor((cell + foot.xz) * 2.0 + 0.25), 1024.0);
     float phase = fract(sin(dot(plantAt, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-    // Fixed frequencies, with the wind mixing a slow and a fast component. Earlier the frequency depended on wind strength
-    // (sin(t * (0.6 + 0.9 * w))): the game's wind changes all the time, so the phase jumped by t * df - after an hour of play
-    // even a small change of wind shifted the swaying by several radians and the animation "restarted".
+    // Fixed frequencies, with the wind mixing a slow and a fast component: the game's wind changes all the time, and a
+    // frequency that followed it would shift the phase by t * df (after an hour of play by several radians at once).
     // Every frequency is an integer multiple of 2pi/10000 s, because this mod's Java part wraps the time every 10000 s -
     // nothing jumps at the wrap.
     const float B = 6.2831853 / 10000.0;

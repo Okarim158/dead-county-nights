@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dead County Nights - values for the whole frame, computed once per frame (a 1x1 final pass with history, like the
 // sharpness in Viewpoint's vivid pack) rather than in every pixel: indoors / underground / the floor at the player from the
-// floor plan, and the night background for the lamp mask. Original code, GPL v3.
+// floor plan, and the night background for the lamp mask.
 // Smoothed over time (~0.5 s): the whole picture does not jump when the character steps through a door, into shade, under
 // a canopy or a shelter, and oc_grade is spared loops of a dozen samples with sorting in every pixel (matters on integrated graphics).
 // Output (rgba16f, 2x1): texel 0: r = night background (light strength), g = indoors 0..1, b = underground 0..1,
@@ -39,10 +39,9 @@ float linearDepth(float z) {
 #include "lib/oc_plan.glsl"
 
 void main() {
-    // texel 1: Viewpoint's eye corrects exposure within ~1 s towards the frame average (measured: outdoors at night
-    // +-0.25 EV, inside a building +-1 EV), so the same wall brightens when you look at the floor and darkens when you look
-    // at a window or the sky (a room by day x1.28 / x0.90). This keeps a ~6 s memory of that exposure; oc_grade evens out
-    // the difference.
+    // texel 1: Viewpoint's eye corrects exposure within ~1 s towards the frame average (more inside a building than
+    // outdoors), so the same wall brightens when you look at the floor and darkens when you look at a window or the sky.
+    // This keeps a ~6 s memory of that exposure; oc_grade evens out the difference.
     if (gl_FragCoord.x > 1.0) {
         float lgE = log(max(uExposure, 1e-6)) / log(10.0);
         vec4 was1 = texelFetch(uOcFramePrevious, ivec2(1, 0), 0);
@@ -50,11 +49,11 @@ void main() {
         float k1 = ok1 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 6.0) : 1.0;
         float kRoom = uPreviousValid > 0.5 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.5) : 1.0;
         // the player in a building, from the floor plan at the feet (this mod's Java part), not from points of the frame:
-        // the frame's "indoors" (texel 0) follows the camera, and in a doorway it dropped as the player turned to the
-        // street. Five points 0.4 apart round the feet, on the floor of the feet and the one 0.1 above them (on the top
-        // steps of a staircase the floor at the player switches to the upper one, whose square over the stairwell may hold
-        // no room), a point indoors on either counts. Smoothed like "indoors": crossing a threshold moved it 0.2 / 0.6 / 0.2
-        // in steps of one frame. Without the Java part the frame's "indoors".
+        // the frame's "indoors" (texel 0) follows the camera and drops in a doorway when the player turns to the street.
+        // Five points 0.4 apart round the feet, on the floor of the feet and the one 0.1 above them (on the top steps of a
+        // staircase the floor at the player switches to the upper one, whose square over the stairwell may hold no room),
+        // a point indoors on either counts. Smoothed like "indoors", so crossing a threshold is a fade, not a step. Without
+        // the Java part the frame's "indoors".
         float inBld = texelFetch(uOcFramePrevious, ivec2(0), 0).g;
         if (uOcPlayer.w > 0.5) {
             float pzF = (uOcPlayer.y + uSceneOrigin.y) / LEVEL_H;
@@ -104,9 +103,8 @@ void main() {
         under = nKnown >= 3.0 ? smoothstep(0.2, 0.5, nUnder / nKnown) : 0.0;
         if (nKnown < 3.0) lvHere = 0;
         // with this mod's Java part the character's floor is certain (feet at the game's floor height, without
-        // terrain sculpting). Viewpoint's terrain sculpting lowers a river bank or a valley below level 0 and the points
-        // near the player came out "underground": by a river at sunset the underground step (7a2 in oc_grade.frag) darkened the
-        // picture 2.4x.
+        // terrain sculpting). Viewpoint's terrain sculpting lowers a river bank or a valley below level 0, and the points
+        // near the player would come out "underground" (the underground step 7a2 in oc_grade.frag would darken the picture).
         if (uOcPlayer.w > 0.5) {
             float pzF = (uOcPlayer.y + uSceneOrigin.y) / LEVEL_H;
             lvHere = int(floor(pzF + 0.1));
@@ -114,9 +112,8 @@ void main() {
         } else {
             // without this mod's Java part (fallback): the camera height decides, as in oc_air (ground mist). Floor-plan
             // points at the player are lowered by the terrain sculpting too, so on a river bank or in a valley the plan
-            // alone reported "underground" and darkened the picture like a cellar. Underground only while the camera
-            // itself is below height -1 (scene units); otherwise under = 0 and the floor at the player is at least 0.
-            // With the Java part the branch above runs and the result is unchanged.
+            // alone would report "underground". Underground only while the camera itself is below height -1 (scene
+            // units); otherwise under = 0 and the floor at the player is at least 0.
             vec4 eW = gInv * vec4(0.0, 0.0, -1.0, 1.0);
             if (eW.y / eW.w + uSceneOrigin.y >= -1.0) {
                 under = 0.0;
@@ -126,13 +123,11 @@ void main() {
         inside = max(inside, under);
     }
 
-    // night background for the lamp mask: the lower quartile of light strength from 16 points of the frame
-    // At night the background counts only points on surfaces (near geometry), without the sky and the far world: at night
-    // the sky "lights" almost nothing, so with sky in the frame the background dropped ~70 times compared with a frame
-    // looking down (bare asphalt) and the lamp mask switched with the camera pitch - street-lamp light flickered and shrank
-    // when looking below the horizon or straight down. By day as before (all points), so the daytime picture does not
-    // change; it switches once at dusk and once at dawn.
-    // (one array and one sort: a second array in every pixel dropped the game from 100 to 17 fps)
+    // night background for the lamp mask: the lower quartile of light strength from 16 points of the frame.
+    // At night the background counts only points on surfaces (near geometry), without the sky and the far world: the night
+    // sky "lights" almost nothing, so with it the lamp mask would switch with the camera pitch and street-lamp light would
+    // flicker. By day all points count; it switches once at dusk and once at dawn.
+    // (one array and one sort: a second array makes the pass much slower)
     bool skipSky = day < 0.5;
     float amb[16];
     int nUse = 0;
@@ -147,7 +142,7 @@ void main() {
         for (int j = 0; j < 15 - i; j++)
             if (amb[j] > amb[j + 1]) { float tmp = amb[j]; amb[j] = amb[j + 1]; amb[j + 1] = tmp; }
     // reading the lower quartile with a loop over constant indices: amb[qs] with a variable index pushed the array out of
-    // registers into memory and the whole sort ran ~6 times slower (100 -> 17 fps)
+    // registers into memory and the whole sort runs several times slower
     int qs = nUse >= 8 ? 3 : nUse / 4;
     float a0 = 0.0, a1 = 0.0;
     for (int k = 0; k < 16; k++) { if (k == qs) a0 = amb[k]; if (k == qs + 1) a1 = amb[k]; }
