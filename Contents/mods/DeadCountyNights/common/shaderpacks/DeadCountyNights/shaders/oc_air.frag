@@ -66,10 +66,14 @@ float linearDepth(float z) {
 }
 
 float depthAt(vec2 uv) { return linearDepth(texture(uDepth, uv).r); }
+// the same inside a branch that not every pixel takes (no mipmaps: the same texel either way)
+float depthAtL(vec2 uv) { return linearDepth(textureLod(uDepth, uv, 0.0).r); }
 
 uniform usampler2DArray uFloorPlan;   // Viewpoint's floor plan (see lib/oc_plan.glsl)
 uniform vec3 uPlanCorner;
 #include "lib/oc_plan.glsl"
+uniform float uFrameSeconds, uPreviousValid;
+#include "lib/oc_move.glsl"
 
 // Weather from the game and Viewpoint; True Weathers, when it runs, adds its own (the larger of the two counts).
 // uOcWeather (this mod's Java part, 0 without it): x storm, y blizzard,
@@ -108,7 +112,7 @@ float fbm(vec2 p) {
 
 // view direction for a pixel from the inverse camera projection
 vec3 viewRay(vec2 uv) {
-    mat4 inv = inverse(uPlainViewProjection);
+    mat4 inv = uInvPlainViewProjection;
     vec2 ndc = uv * 2.0 - 1.0;
     vec4 a = inv * vec4(ndc, -1.0, 1.0), b = inv * vec4(ndc, 1.0, 1.0);
     return normalize(b.xyz / b.w - a.xyz / a.w);
@@ -131,6 +135,8 @@ void main() {
     vec4 src = texture(uColor, vUv);
     vec3 c = src.rgb;
     float z = texture(uDepth, vUv).r;
+    // fast motion (lib/oc_move.glsl): the steps that flicker once Viewpoint's TAA drops its history are toned down
+    float moveK = ocMoveK();
     float rain = max(uRainStrength, uTWActive * max(uTWRain, uTWStorm));
     float haze = ocHaze();
     // below ground (cellar, sewer): the character's floor (this mod's Java part), without it the camera height, as for
@@ -138,7 +144,7 @@ void main() {
     // dark with the colour of the sky.
     float sceneY = uOcPlayer.w > 0.5 ? uOcPlayer.y : 0.0;
     if (uOcPlayer.w < 0.5 && abs(determinant(uPlainViewProjection)) > 1e-12) {
-        vec4 e0 = inverse(uPlainViewProjection) * vec4(0.0, 0.0, -1.0, 1.0);
+        vec4 e0 = uInvPlainViewProjection * vec4(0.0, 0.0, -1.0, 1.0);
         sceneY = e0.y / e0.w;
     }
     bool underground = sceneY + uSceneOrigin.y < -1.0;
@@ -146,7 +152,7 @@ void main() {
     // side of the door the player is on, so a room or a cellar seen from outdoors gets no mist and no wet floor.
     float pixRoom = 0.0;
     if (z < 1.0 && linearDepth(z) < 100.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
-        gInv = inverse(uPlainViewProjection);
+        gInv = uInvPlainViewProjection;
         vec4 eyeA = gInv * vec4(0.0, 0.0, -1.0, 1.0);
         pixRoom = max(planIndoorSeen(scenePosIn(vUv, z), eyeA.y / eyeA.w), 0.0);
     }
@@ -170,14 +176,18 @@ void main() {
                 float both = smoothstep(0.0, 0.08, min(d - d1, d - d2));   // both nearer: a crack, not a leg in front of the road
                 // thin object (leg, post): twice as far out the depth returns to the background - not the edge of a crack or a kerb,
                 // so two legs ~35 cm apart do not darken the pavement between them
-                float d1b = depthAt(vUv + 2.0 * o), d2b = depthAt(vUv - 2.0 * o);
-                float thin = max(smoothstep(0.5, 0.8, (d1b - d1) / max(d - d1, 1e-3)),
-                                 smoothstep(0.5, 0.8, (d2b - d2) / max(d - d2, 1e-3)));
-                occ += clamp((d - plane) / 0.25, 0.0, 1.0) * valid * both * (1.0 - thin);
+                // (read only for a pair that darkens at all: on flat ground one neighbour is always further, both = 0)
+                float base = clamp((d - plane) / 0.25, 0.0, 1.0) * valid * both;
+                if (base > 0.0) {
+                    float d1b = depthAtL(vUv + 2.0 * o), d2b = depthAtL(vUv - 2.0 * o);
+                    float thin = max(smoothstep(0.5, 0.8, (d1b - d1) / max(d - d1, 1e-3)),
+                                     smoothstep(0.5, 0.8, (d2b - d2) / max(d - d2, 1e-3)));
+                    occ += base * (1.0 - thin);
+                }
             }
             occ /= 4.0;
             float fade = 1.0 - smoothstep(40.0, 80.0, d);
-            c *= 1.0 - OPTION_OC_GRIT * 0.55 * occ * fade;
+            c *= 1.0 - OPTION_OC_GRIT * 0.55 * occ * fade * (1.0 - 0.5 * moveK);
         }
 
         // 1c. night: the only light is the sky, so under eaves, trees and next to walls it is much darker than on an
@@ -198,11 +208,14 @@ void main() {
                 float both = smoothstep(0.0, 0.15, min(d - d1, d - d2));
                 // thin object (character, pole): two or three times further out the depth returns to the background - not an eave or
                 // a wall, so a character's arms, body and legs do not darken the pavement round it
-                float d1b = max(depthAt(vUv + 2.0 * o), depthAt(vUv + 3.0 * o));
-                float d2b = max(depthAt(vUv - 2.0 * o), depthAt(vUv - 3.0 * o));
-                float thin = max(smoothstep(0.5, 0.8, (d1b - d1) / max(d - d1, 1e-3)),
-                                 smoothstep(0.5, 0.8, (d2b - d2) / max(d - d2, 1e-3)));
-                occ += smoothstep(0.2, 0.8, d - plane) * valid * both * (1.0 - thin);
+                float base = smoothstep(0.2, 0.8, d - plane) * valid * both;
+                if (base > 0.0) {
+                    float d1b = max(depthAtL(vUv + 2.0 * o), depthAtL(vUv + 3.0 * o));
+                    float d2b = max(depthAtL(vUv - 2.0 * o), depthAtL(vUv - 3.0 * o));
+                    float thin = max(smoothstep(0.5, 0.8, (d1b - d1) / max(d - d1, 1e-3)),
+                                     smoothstep(0.5, 0.8, (d2b - d2) / max(d - d2, 1e-3)));
+                    occ += base * (1.0 - thin);
+                }
             }
             occ /= 4.0;
             // faded out near the camera (4-8 m), where the player's character stands: up close its limbs still form "nearer"
@@ -225,7 +238,8 @@ void main() {
             // no sharpening at night: it boosts leaf edges mixed with the sky by TAA (cyan sparks in tree crowns)
             // only up close (up to ~20 m): further away sharpening before TAA amplifies the jitter of tree crowns and distant
             // trees flicker when walking
-            float gain = 1.0 + OPTION_OC_DETAIL * 1.2 * (1.0 - smoothstep(8.0, 20.0, d)) * (1.0 - uNight);
+            // (none in fast motion: edges sharpened before the TAA crawl once it drops its history)
+            float gain = 1.0 + OPTION_OC_DETAIL * 1.2 * (1.0 - smoothstep(8.0, 20.0, d)) * (1.0 - uNight) * (1.0 - moveK);
             float Ln = max(blur + (L - blur) * gain, 0.0);
             c *= Ln / max(L, 1e-5);
         }
@@ -236,7 +250,7 @@ void main() {
         float wetK = OPTION_OC_WET_LOOK * smoothstep(0.02, 0.45, max(uWet, uTWActive * uTWWetness))
                    * (uEyeSky > 0.0 ? smoothstep(0.55, 0.9, uEyeSky) : 1.0) * (1.0 - pixRoom);
         if (wetK > 0.01 && d < 120.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
-            mat4 invW = inverse(uPlainViewProjection);
+            mat4 invW = uInvPlainViewProjection;
             vec4 w0 = invW * vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
             vec3 pW = w0.xyz / w0.w;
             float zl = texture(uDepth, vUv - vec2(px.x, 0.0)).r, zr = texture(uDepth, vUv + vec2(px.x, 0.0)).r;
@@ -296,7 +310,12 @@ void main() {
             float snowing = clamp(max(uSnowStrength, uTWActive * uTWSnow), 0.0, 1.0);
             float clearSky = (1.0 - 0.8 * clamp(uOvercast, 0.0, 1.0)) * (1.0 - max(max(rain, haze), snowing))
                            * (1.0 - smoothstep(0.5, 0.8, uTWActive * uTWCloud));
-            float k = OPTION_OC_SUN_RAYS * near * clearSky * smoothstep(0.0, 0.12, uSkySun.y);
+            // round the disc Viewpoint's own glow is already at its brightest: rays there only widened the white patch (tree
+            // crowns under a low sun burnt out); they belong further out, as shafts through the gaps
+            float disc = smoothstep(0.85, 0.97, dot(viewRay(vUv), normalize(uSkySun)));
+            // (in fast motion weaker: trees rushing past switch the steps below on and off every frame, and the fan strobes)
+            float k = OPTION_OC_SUN_RAYS * near * clearSky * smoothstep(0.0, 0.12, uSkySun.y) * (1.0 - 0.8 * disc)
+                    * (1.0 - 0.7 * moveK);
             if (k > 0.001) {
                 const int N = 20;
                 vec2 stepUv = toSun * 0.85 / float(N);
@@ -304,9 +323,9 @@ void main() {
                 for (int i = 1; i <= N; i++) {
                     vec2 q = vUv + stepUv * float(i);
                     if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) break;
-                    float open = texture(uDepth, q).r >= 1.0 && farDist(q) < 0.0 ? 1.0 : 0.0;
-                    float L = dot(texture(uColor, q).rgb, LUMA);
-                    acc += open * L * wgt;
+                    // (the colour is read only where the sample is open sky: elsewhere it adds 0)
+                    if (texture(uDepth, q).r >= 1.0 && farDist(q) < 0.0)
+                        acc += dot(textureLod(uColor, q, 0.0).rgb, LUMA) * wgt;
                     wsum += wgt;
                     wgt *= 0.93;
                 }
@@ -337,7 +356,7 @@ void main() {
         // after rain the mist also appears by day, but weaker in full sun (it burns off)
         float k = OPTION_OC_GROUND_MIST * calm * max(0.7 * lowSun, wet * (0.35 + 0.65 * lowSun)) * outside * (1.0 - 0.5 * haze);
         if (k > 0.001) {
-            mat4 inv = inverse(uPlainViewProjection);
+            mat4 inv = uInvPlainViewProjection;
             vec4 e4 = inv * vec4(0.0, 0.0, -1.0, 1.0);
             vec3 eye = e4.xyz / e4.w;
             // ground level: the character's feet (this mod's Java part). Without it - the lowest of three points at the bottom of

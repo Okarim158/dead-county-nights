@@ -61,6 +61,9 @@ public final class OvercastWindLogic {
     /** Wind is read from the game once per frame-ish (many programs are used per frame), not on every switch. */
     static long windAt;
     static float wx, wz, gust;
+    /** A gust swells and dies over about this many seconds: the game's wind noise, read every ~30 ms, jumps, and the
+     *  bushes' lean (up to 1.8 times in a gust) jerked with it. */
+    static final float GUST_SECONDS = 0.8f;
 
     /** Characters for the shader, written on the game's thread, read on the render thread: for each of n characters
      *  feet x, y, z and speed, then for each the trailing point x, z and two unused values. In world coordinates
@@ -539,6 +542,8 @@ public final class OvercastWindLogic {
     static void readWind() throws Exception {
         long now = System.nanoTime();
         if (now - windAt < 30_000_000L) return;
+        // seconds since the last reading (the first one, or one after a pause, takes most of the new value at once)
+        float dt = windAt == 0L ? 1.0f : (float) Math.min((now - windAt) / 1.0e9, 1.0);
         windAt = now;
         if (climate == null) {
             Class<?> cm = Class.forName("zombie.iso.weather.ClimateManager");
@@ -553,6 +558,7 @@ public final class OvercastWindLogic {
         float a = (Float) windAngle.invoke(cm);
         wx = -(float) Math.cos(a) * speed;
         wz = -(float) Math.sin(a) * speed;
-        gust = (float) Math.min(Math.max(Math.abs((Double) windNoise.invoke(null)), 0.0), 1.0);
+        float g = (float) Math.min(Math.max(Math.abs((Double) windNoise.invoke(null)), 0.0), 1.0);
+        gust += (g - gust) * (1.0f - (float) Math.exp(-dt / GUST_SECONDS));
     }
 }

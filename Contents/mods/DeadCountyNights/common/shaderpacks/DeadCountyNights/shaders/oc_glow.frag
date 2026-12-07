@@ -26,6 +26,7 @@ out vec4 fragColor;
 uniform sampler2D uColor;
 uniform sampler2D uDepth;
 uniform mat4 uPlainViewProjection;
+uniform mat4 uInvPlainViewProjection;   // (Viewpoint, every pack pass)
 uniform vec2 uSceneFog;          // Viewpoint's fog: y = its far end (as in oc_grade's ocThickFog)
 uniform float uNight, uRainStrength, uSnowStrength;
 uniform float uTWActive, uTWRain, uTWStorm, uTWSnow;
@@ -53,7 +54,7 @@ void main() {
     if (gate < 0.001 || abs(determinant(uPlainViewProjection)) < 1e-12) { fragColor = vec4(0.0); return; }
     // the fog's extinction as oc_grade step 1b2 has it at night
     float sigma = 3.912 / range * mix(1.0, 0.6, smoothstep(0.1, 0.7, uNight));
-    mat4 inv = inverse(uPlainViewProjection);
+    mat4 inv = uInvPlainViewProjection;
     vec4 eN = inv * vec4(0.0, 0.0, -1.0, 1.0), eF = inv * vec4(0.0, 0.0, 1.0, 1.0);
     vec3 cam = eN.xyz / eN.w;
     vec3 fwd = normalize(eF.xyz / eF.w - cam);

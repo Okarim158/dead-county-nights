@@ -37,6 +37,13 @@ float linearDepth(float z) {
 }
 
 #include "lib/oc_plan.glsl"
+#include "lib/oc_move.glsl"
+
+// One step of the smoothing over time: the new value outright on a reset (k = 1) or when the memory holds no number. mix()
+// would keep a NaN that once got into the history for good (NaN x 0 is NaN), until the pack is reloaded.
+float ocKeep(float was, float now, float k) {
+    return (k >= 1.0 || isnan(was) || isinf(was)) ? now : mix(was, now, k);
+}
 
 void main() {
     // texel 1: Viewpoint's eye corrects exposure within ~1 s towards the frame average (more inside a building than
@@ -46,7 +53,15 @@ void main() {
         float lgE = log(max(uExposure, 1e-6)) / log(10.0);
         vec4 was1 = texelFetch(uOcFramePrevious, ivec2(1, 0), 0);
         bool ok1 = uPreviousValid > 0.5 && was1.a > 0.5 && uExposure > 0.0;
-        float k1 = ok1 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 6.0) : 1.0;
+        // A gap past the +-0.3 that Steady eyes evens out (oc_grade step 7g2) is not a glance but a teleport, a skip of
+        // time or a loaded game: Viewpoint's eye has moved on, and a memory left at the old exposure held the picture up
+        // to 1.6x too bright (or too dark) for a quarter of a minute. Down to that margin the memory catches up within
+        // ~0.5 s, then keeps its ~6 s, so a glance up or down is evened out as before.
+        float tau1 = mix(6.0, 0.5, smoothstep(0.3, 0.45, abs(lgE - was1.r)));
+        // In fast motion (driving, lib/oc_move.glsl) Viewpoint's eye changes all the time with shade and sky in the frame,
+        // and a 6 s memory evening it out made the brightness drift on its own; there the memory follows within ~1 s.
+        tau1 = mix(tau1, min(tau1, 1.0), ocMoveK());
+        float k1 = ok1 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / tau1) : 1.0;
         float kRoom = uPreviousValid > 0.5 ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.5) : 1.0;
         // the player in a building, from the floor plan at the feet (this mod's Java part), not from points of the frame:
         // the frame's "indoors" (texel 0) follows the camera and drops in a doorway when the player turns to the street.
@@ -71,12 +86,21 @@ void main() {
         }
         // (the last hundredth is taken in one step: in rgba16f a step of the smoothing near 1 at a high frame rate is below
         //  the format's precision, and the value stopped at ~0.97 instead of 1)
-        float inS = clamp(mix(was1.g, inBld, kRoom), 0.0, 1.0);
+        float inS = clamp(ocKeep(was1.g, inBld, kRoom), 0.0, 1.0);
         if (abs(inBld - inS) < 0.01) inS = inBld;
-        fragColor = vec4(mix(was1.r, lgE, k1), inS, mix(was1.b, max(uOcRoomLight, 0.0), kRoom), uExposure > 0.0 ? 1.0 : 0.0);
+        // the lit part of the player's room, already through the "room is lit" threshold (0.15..0.3 of the game's light),
+        // moved towards it at a steady pace: the full change takes ROOM_FADE_S seconds and the grade eases it in and out.
+        // Smoothing the raw light and thresholding it afterwards packed the whole change into ~0.1 s, so
+        // stepping into a lit or dark room flashed.
+        const float ROOM_FADE_S = 1.0;
+        float roomT = smoothstep(0.15, 0.3, max(uOcRoomLight, 0.0));
+        float roomW = clamp(was1.b, 0.0, 1.0), roomStep = max(uFrameSeconds, 0.0) / ROOM_FADE_S;
+        float roomS = (uPreviousValid > 0.5 && !isnan(was1.b) && !isinf(was1.b))
+                    ? roomW + clamp(roomT - roomW, -roomStep, roomStep) : roomT;
+        fragColor = vec4(ocKeep(was1.r, lgE, k1), inS, roomS, uExposure > 0.0 ? 1.0 : 0.0);
         return;
     }
-    gInv = inverse(uPlainViewProjection);
+    gInv = uInvPlainViewProjection;
     float day = clamp(uSunStrength, 0.0, 1.0) * (1.0 - uNight);
     float inside, under = 0.0;
     int lvHere = 0;               // lowest floor at the player (the floor they stand on)
@@ -153,8 +177,8 @@ void main() {
     vec4 was = texelFetch(uOcFramePrevious, ivec2(0), 0);
     bool ok = uPreviousValid > 0.5 && was.r > 0.0;
     float k = ok ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.25) : 1.0;
-    float ambS = exp(mix(log(max(was.r, 1e-4)), log(ambient), k));
+    float ambS = exp(ocKeep(log(max(was.r, 1e-4)), log(ambient), k));
     // indoors and underground slower than the background: the character walks through a door in about half a second
     float kIn = ok ? 1.0 - exp(-max(uFrameSeconds, 0.0) / 0.5) : 1.0;
-    fragColor = vec4(ambS, mix(was.g, inside, kIn), mix(was.b, under, kIn), float(lvHere));
+    fragColor = vec4(ambS, ocKeep(was.g, inside, kIn), ocKeep(was.b, under, kIn), float(lvHere));
 }

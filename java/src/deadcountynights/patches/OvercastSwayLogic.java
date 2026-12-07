@@ -24,13 +24,26 @@ public final class OvercastSwayLogic {
     static final String MODEL_FROM = "    foot = model.foot; standing = true;";
     static final String MODEL_TO = MODEL_FROM + "\n    if (dot(v.normal, v.normal) < 0.6) v.pos += ocSway(v.mesh.xyz, v.pos, foot);";
 
-    static boolean warned, said, already;
+    /**
+     * Viewpoint 0.1.7 sways plant cards (trees too, lib/plant.glsl, read by both the scene and the shadow pass) at a pace
+     * that follows the wind's strength, multiplied by the time since the game started. Every change of the wind then
+     * shifts the phase by time x change: after an hour of play a stormy wind (True Weathers pumps it every few seconds)
+     * made trees race for a few seconds and then stand still. Here the pace is fixed (that of strength 0.75); the
+     * strength still sets how far they lean.
+     */
+    static final String PLANT_FILE = "plant.glsl";
+    static final String PLANT_FROM = "  float t = uPlantSway.z * (grass ? 1.7 : 0.9) * (0.8 + 0.4 * strength) + phase;";
+    static final String PLANT_TO = "  float t = uPlantSway.z * (grass ? 1.7 : 0.9) * 1.1 + phase;   // Dead County Nights: fixed pace";
+
+    static boolean warned, said, already, plantWarned, plantSaid;
 
     private OvercastSwayLogic() {
     }
 
     public static String inject(String name, Object[] args, String source) {
         try {
+            if (source != null && name != null && (name.equals(PLANT_FILE) || name.endsWith("/" + PLANT_FILE)))
+                return plantPace(name, args, source);
             if (source == null || name == null || !name.endsWith(FILE)) return source;
             Object pack = activePackIfOurs(args);
             if (pack == null) return source;
@@ -63,6 +76,24 @@ public final class OvercastSwayLogic {
         } catch (Throwable t) {
             return source;
         }
+    }
+
+    /** lib/plant.glsl read for this pack: the fixed pace (PLANT_TO), once; left as it is when the line is not there. */
+    static String plantPace(String name, Object[] args, String source) throws Exception {
+        if (activePackIfOurs(args) == null || source.contains(PLANT_TO)) return source;
+        if (!occursOnce(source, PLANT_FROM)) {
+            if (!plantWarned) {
+                plantWarned = true;
+                System.out.println("[Dead County Nights] tree sway pace left to Viewpoint: its " + name
+                        + " is not the one this version knows");
+            }
+            return source;
+        }
+        if (!plantSaid) {
+            plantSaid = true;
+            System.out.println("[Dead County Nights] steady tree sway pace set in " + name);
+        }
+        return source.replace(PLANT_FROM, PLANT_TO);
     }
 
     /**

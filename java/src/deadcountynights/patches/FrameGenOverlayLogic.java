@@ -4,6 +4,8 @@ package deadcountynights.patches;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -30,7 +32,8 @@ import org.lwjgl.opengl.GL33;
  * shader's formula; on the screen it is applied to the game's output, so in mid and light tones the game's contrast
  * ((c - 0.4) * 1.2 + 0.4) is taken into account, and the darkest tones (where the pack undoes that contrast) are simply
  * multiplied, as in the shader. The option values (raindrops, vignette, grain) are read from the active pack's own option
- * defines, so the effects follow the pack's settings and presets.
+ * defines, so the effects follow the pack's settings and presets; while Viewpoint's settings window makes an option live
+ * (a uniform instead of a number), its value is read from ShaderPacks.live() every frame, so the sliders work at once.
  *
  * With the pack's Windows HDR option at work (On, or Auto while {@link WindowsHdrLogic} finds HDR), the copy holds the
  * grade pass's output encoded for Windows' sRGB decoding (the end of oc_grade.frag). The effects are then worked out on
@@ -183,9 +186,13 @@ public final class FrameGenOverlayLogic {
                 fragColor = vec4(uFx.w > 0.5 ? encode(c) : c, s.a);
             }
             """;
-    static final Pattern VIGNETTE = Pattern.compile("#define OPTION_OC_VIGNETTE ([-0-9.eE]+)");
-    static final Pattern GRAIN = Pattern.compile("#define OPTION_OC_GRAIN ([-0-9.eE]+)");
-    static final Pattern LENS_DROPS = Pattern.compile("#define OPTION_OC_LENS_DROPS ([-0-9.eE]+)");
+    static final Pattern VIGNETTE = Pattern.compile("#define OPTION_OC_VIGNETTE (\\S+)");
+    static final Pattern GRAIN = Pattern.compile("#define OPTION_OC_GRAIN (\\S+)");
+    static final Pattern LENS_DROPS = Pattern.compile("#define OPTION_OC_LENS_DROPS (\\S+)");
+    /** With Viewpoint's settings window open, a number option is defined as a live uniform, (uPackOptions[i / 4].xyzw[i % 4])
+     *  (PackOption.defineLive), and its value is ShaderPacks.live()[i] (ShaderPack.live counts the number options in the
+     *  same order). The number alone matched none of it, and the overlay fell back to fixed values. */
+    static final Pattern LIVE = Pattern.compile("\\(?uPackOptions\\[(\\d+)\\]\\.([xyzw])\\)?");
     /** The Windows HDR choice: the chosen index and the indices of On and Off. A pack without it encodes nothing. */
     static final Pattern HDR = Pattern.compile("#define OPTION_OC_HDR (\\d+)");
     static final Pattern HDR_ON = Pattern.compile("#define OPTION_OC_HDR_ON (\\d+)");
@@ -196,16 +203,21 @@ public final class FrameGenOverlayLogic {
 
     static boolean resolved, ok, failed;
     static Field made, generation, frame, scene, trauma, defines;
-    static Method toggleGet, hudless, active;
+    static Method toggleGet, hudless, active, live;
     static Object toggle;
     static Field screenWidth, screenHeight;
     /** The vignette and grain of this frame are waiting for the hudless copy (set when oc_grade was told y = 1). */
     static boolean pending;
     static int program, locHudless, locSize, locFx, locOcFrame, locDepth, locDrops, locGrade, locCamera, vao, frameNo, sampler;
     static Object definesOf;
-    static float vignette = 0.2f, grain = 0.02f, lensDrops = 0.5f;
+    /** The pack's defaults (pack.properties), used until its defines are read. */
+    static float vignette = 0.2f, grain = 0.02f, lensDrops = 0.3f;
+    /** Where each option sits in ShaderPacks.live() while the settings window has it live; -1 = a fixed define. */
+    static int vignetteAt = -1, grainAt = -1, lensDropsAt = -1;
     static int hdrMode = HDR_NEVER;
     static long drawn;
+    /** The colour write mask before the pass (GL_COLOR_WRITEMASK: four booleans), put back afterwards. */
+    static final ByteBuffer MASK = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
 
     /** What the raindrops need from Viewpoint, resolved once; dropsFailed leaves only the raindrops out. */
     static boolean dropsResolved, dropsOk, dropsFailed;
@@ -265,6 +277,11 @@ public final class FrameGenOverlayLogic {
             trauma = Class.forName("viewpoint.render.SceneData", false, cl).getField("cameraTrauma");
             Class<?> packs = Class.forName("viewpoint.platform.ShaderPacks", false, cl);
             active = packs.getMethod("active");
+            try {
+                live = packs.getMethod("live");
+            } catch (NoSuchMethodException e) {
+                live = null;   // live options then read as the pack's defaults
+            }
             Class<?> act = Class.forName("viewpoint.platform.ShaderPacks$Active", false, cl);
             defines = open(act.getDeclaredField("defines"));
             ok = true;
@@ -380,15 +397,28 @@ public final class FrameGenOverlayLogic {
 
     static void readOptions() throws Exception {
         Object a = active.invoke(null);
-        if (a == null || a == definesOf) return;
-        definesOf = a;
-        String d = String.valueOf(defines.get(a));
-        vignette = number(VIGNETTE, d, 0.2f);
-        grain = number(GRAIN, d, 0.02f);
-        lensDrops = number(LENS_DROPS, d, 0.5f);
-        float chosen = number(HDR, d, -1.0f);
-        hdrMode = chosen < 0.0f || chosen == number(HDR_OFF, d, -1.0f) ? HDR_NEVER
-                : chosen == number(HDR_ON, d, -1.0f) ? HDR_ALWAYS : HDR_AUTO;
+        if (a == null) return;
+        if (a != definesOf) {
+            definesOf = a;
+            String d = String.valueOf(defines.get(a));
+            vignette = number(VIGNETTE, d, 0.2f);
+            grain = number(GRAIN, d, 0.02f);
+            lensDrops = number(LENS_DROPS, d, 0.3f);
+            vignetteAt = liveIndex(VIGNETTE, d);
+            grainAt = liveIndex(GRAIN, d);
+            lensDropsAt = liveIndex(LENS_DROPS, d);
+            float chosen = number(HDR, d, -1.0f);
+            hdrMode = chosen < 0.0f || chosen == number(HDR_OFF, d, -1.0f) ? HDR_NEVER
+                    : chosen == number(HDR_ON, d, -1.0f) ? HDR_ALWAYS : HDR_AUTO;
+        }
+        // live options: the same Active while the sliders move, so their values are read every frame
+        if (vignetteAt >= 0 || grainAt >= 0 || lensDropsAt >= 0) {
+            float[] v = live == null ? null : (float[]) live.invoke(null);
+            if (v == null) return;
+            if (vignetteAt >= 0 && vignetteAt < v.length) vignette = v[vignetteAt];
+            if (grainAt >= 0 && grainAt < v.length) grain = v[grainAt];
+            if (lensDropsAt >= 0 && lensDropsAt < v.length) lensDrops = v[lensDropsAt];
+        }
     }
 
     static float number(Pattern p, String text, float fallback) {
@@ -399,6 +429,15 @@ public final class FrameGenOverlayLogic {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /** The option's index in ShaderPacks.live() when it is defined as a live uniform, else -1. */
+    static int liveIndex(Pattern p, String text) {
+        Matcher m = p.matcher(text);
+        if (!m.find()) return -1;
+        Matcher l = LIVE.matcher(m.group(1));
+        if (!l.matches()) return -1;
+        return Integer.parseInt(l.group(1)) * 4 + "xyzw".indexOf(l.group(2).charAt(0));
     }
 
     static void draw(int texture, int w, int h, float grainNow, boolean hdr) {
@@ -416,6 +455,8 @@ public final class FrameGenOverlayLogic {
         boolean blend = GL11.glIsEnabled(GL11.GL_BLEND), depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST), cull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean stencil = GL11.glIsEnabled(GL11.GL_STENCIL_TEST), srgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
+        MASK.clear();
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, MASK);
         boolean withDrops = dropsNow > 0.0f;
         int tex1Was = 0, sampler1Was = 0, tex2Was = 0, sampler2Was = 0;
         try {
@@ -477,6 +518,7 @@ public final class FrameGenOverlayLogic {
             set(GL11.GL_CULL_FACE, cull);
             set(GL11.GL_STENCIL_TEST, stencil);
             set(GL30.GL_FRAMEBUFFER_SRGB, srgb);
+            GL11.glColorMask(MASK.get(0) != 0, MASK.get(1) != 0, MASK.get(2) != 0, MASK.get(3) != 0);
         }
     }
 

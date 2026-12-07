@@ -20,6 +20,13 @@ uniform sampler2D uFarDepth;     // Viewpoint's far world (trees and houses beyo
 uniform vec2 uFarRange;          // its near and far plane; x = 0 when it was not drawn this frame
 uniform mat4 uPlainViewProjection;
 uniform mat3 uStarFrame;         // rotation of Viewpoint's star sky (the Milky Way turns with it)
+uniform mat4 uInvPlainViewProjection;   // (Viewpoint, every pack pass)
+// for the gate at the start of main: the same night-sky strength oc_grade step 7c computes
+uniform vec3 uSkyLevel;
+uniform float uAdapted, uOvercast, uRainStrength, uTWActive, uTWRain, uTWStorm, uTWCloud;
+#ifndef OPTION_OC_STARS
+#define OPTION_OC_STARS 1.0
+#endif
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -418,7 +425,17 @@ float vpBand(vec3 r) {
 }
 
 void main() {
-    gInv = inverse(uPlainViewProjection);
+    // oc_grade reads this target only through step 7c (k and skyStarsK), and both are 0 while the night sky
+    // cannot show: stars off, no eye value, the sky's light at day level (scotS 0), full cloud or rain (clear 0).
+    // Then the whole pass is skipped - by day it is drawn for nothing.
+    float skyL = dot(max(uSkyLevel, vec3(0.0)), LUMA);
+    float scotS = skyL > 0.0 ? 1.0 - smoothstep(0.2, 0.45, skyL)
+                             : (uAdapted > 0.0 ? 1.0 - smoothstep(-2.5, 0.0, log(uAdapted) / log(10.0)) : 0.0);
+    float rain = clamp(max(uRainStrength, uTWActive * max(uTWRain, uTWStorm)), 0.0, 1.0);
+    float clearP = (1.0 - smoothstep(0.5, 0.9, uOvercast)) * (1.0 - smoothstep(0.1, 0.35, rain))
+                 * (1.0 - smoothstep(0.6, 0.9, uTWActive * uTWCloud));
+    if (OPTION_OC_STARS <= 0.0 || uAdapted <= 0.0 || scotS <= 0.0 || clearP <= 0.0) { fragColor = vec4(0.0); return; }
+    gInv = uInvPlainViewProjection;
     if (abs(determinant(uPlainViewProjection)) < 1e-12) { fragColor = vec4(0.0); return; }
     vec2 full = vec2(textureSize(uColor, 0));
     vec2 px = 1.0 / full;
