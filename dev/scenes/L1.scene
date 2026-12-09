@@ -1,0 +1,24 @@
+# Quick test L1 (bug register, part 2). Poses: the hotfix-2 regression of 7 December 2026 (section "lat").
+id       L1
+title    Flashlight spot on the ground by Pile o' Crepe
+expect   The spot is round and warm with a soft edge: no octagon, no rays running to the crosshair, no "reflections" of the fence, no ragged windows.
+date     1993-09-20
+hour     22.0
+moon     0
+power    0
+weather  clear
+tw       both
+masks    7 9 10
+settle   7
+step     ground  pos=10610.7,9655.1 yaw=2.670 pitch=-0.2 flashlight=on
+step     wall    pos=10608.2,9655.4 yaw=2.670 pitch=-0.2 flashlight=on
+# wet concrete: True Weathers' wet ground only (wetness 1.0, half an hour since rain), then dry again for later scenes
+step     wet     pos=10610.7,9655.1 yaw=2.670 pitch=-0.2 flashlight=on wet=1.0,0.5 tw=only
+step     dry     pos=10610.7,9655.1 yaw=2.670 pitch=-0.2 flashlight=on wet=0,48 tw=only
+field    ground  spot     0.40 0.48 0.62 0.80
+field    ground  outside  0.05 0.55 0.30 0.90
+field    ground  sky      0.10 0.00 0.90 0.20
+field    wall    spot     0.36 0.48 0.62 0.80
+field    wall    outside  0.70 0.55 0.95 0.90
+field    wet     spot     0.40 0.48 0.60 0.75
+field    dry     spot     0.40 0.48 0.62 0.80

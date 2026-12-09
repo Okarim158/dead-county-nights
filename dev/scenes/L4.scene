@@ -1,0 +1,23 @@
+# Quick test L4, the dense fog variant only (light fog, rain, heavy rain and snow are separate scenes to add).
+# Poses: the hotfix-2 regression of 7 December 2026 (section "pog_noc": l4_mgla_g, l4d_mgla_g, l4_mgla_g_0730).
+id       L4
+title    Flashlight in dense fog at night, and at 07:30
+expect   The flashlight reaches no further than on a clear night; in dense fog it is a milky glow in the air, with no silhouettes of trees and houses behind the fog.
+date     1993-09-20
+hour     23.5
+moon     0
+power    0
+weather  dense_fog
+weather_settle 20
+tw       both
+masks    7 8 14 16
+step     down     pos=10909.5,9946 yaw=1.57 pitch=-0.3 flashlight=on
+step     level    pos=10909.5,9946 yaw=1.57 pitch=0.05 flashlight=on
+step     morning  pos=2079.3,6339.2 yaw=0.785 pitch=0.0 flashlight=on weather=dense_fog hour=7.5
+field    down     spot    0.38 0.35 0.70 0.85
+field    down     far     0.00 0.00 1.00 0.25
+field    level    beam    0.35 0.48 0.60 0.80
+field    level    air     0.40 0.30 0.60 0.48
+field    level    far     0.00 0.05 0.30 0.45
+field    morning  fog     0.00 0.00 1.00 0.55
+field    morning  ground  0.00 0.70 1.00 1.00

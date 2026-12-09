@@ -47,8 +47,8 @@ uniform vec4 uOcPlayer;               // player's feet in the scene (w = 1 when 
 #ifndef OPTION_OC_DETAIL
 #define OPTION_OC_DETAIL 0.5
 #endif
-#ifndef OPTION_OC_GROUND_MIST
-#define OPTION_OC_GROUND_MIST 1.0
+#ifndef OPTION_OC_LOW_MIST
+#define OPTION_OC_LOW_MIST 0.0
 #endif
 #ifndef OPTION_OC_WET_LOOK
 #define OPTION_OC_WET_LOOK 1.0
@@ -345,7 +345,7 @@ void main() {
     // 6. ground mist at dawn, in the evening and after rain, in light wind: patches drift with the wind, the character
     //    and what is right next to it stay clear (from ~2 m), the distance near the ground sinks in milk, the sky above
     //    stays clear. Only with the eyes outdoors and above ground (not in a building or in sewers).
-    if (OPTION_OC_GROUND_MIST > 0.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
+    if (OPTION_OC_LOW_MIST > 0.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
         // wind: True Weathers' when it runs; otherwise none (wind is Viewpoint's own business, the pack does not read it)
         vec2 air = uTWActive > 0.5 ? uTWWind.xy : vec2(0.0);
         float calm = 1.0 - smoothstep(3.0, 10.0, length(air));            // wide threshold: gusts do not switch the mist on and off
@@ -354,7 +354,7 @@ void main() {
         float wet = clamp(uWet * (1.0 - 0.7 * rain), 0.0, 1.0);          // after rain, not during a downpour
         float outside = uEyeSky > 0.0 ? smoothstep(0.55, 0.9, uEyeSky) : 1.0;
         // after rain the mist also appears by day, but weaker in full sun (it burns off)
-        float k = OPTION_OC_GROUND_MIST * calm * max(0.7 * lowSun, wet * (0.35 + 0.65 * lowSun)) * outside * (1.0 - 0.5 * haze);
+        float k = OPTION_OC_LOW_MIST * calm * max(0.7 * lowSun, wet * (0.35 + 0.65 * lowSun)) * outside * (1.0 - 0.5 * haze);
         if (k > 0.001) {
             mat4 inv = uInvPlainViewProjection;
             vec4 e4 = inv * vec4(0.0, 0.0, -1.0, 1.0);

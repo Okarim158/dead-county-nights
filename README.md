@@ -59,6 +59,7 @@ JDK=/path/to/jdk ZB=/path/to/ZombieBuddy.jar PZJAR=/path/to/projectzomboid.jar b
 | `Contents/mods/DeadCountyNights/` | the mod: `mod.info`, jar, shader pack (`common/shaderpacks/DeadCountyNights/`) |
 | `java/` | source of the Java part |
 | `tools/` | generators for the Milky Way map and the bright-star table ([tools/README.md](tools/README.md)) |
+| `dev/` | test tools: compile check, test copies, scenes, comparison with a reference ([dev/README.md](dev/README.md)) |
 | `workshop/` | Workshop page files |
 
 ## License

@@ -28,6 +28,7 @@ Technical notes for anyone (person or LLM) changing this repository. Player-faci
 | `java/build.sh` | builds the jar |
 | `tools/` | generators for the Milky Way map and the bright-star table ([tools/README.md](tools/README.md)) |
 | `scripts/workshop.sh` | assembles a Workshop upload folder from the committed files |
+| `dev/` | test tools: compile check, test copies, scenes, comparison with a reference ([dev/README.md](dev/README.md)) |
 | `workshop/` | Workshop page: `workshop.txt`, `description.bbcode`, title, tags, preview, screenshots |
 
 ## oc_grade.frag

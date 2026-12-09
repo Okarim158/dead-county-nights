@@ -1,0 +1,22 @@
+# Quick test P4. Pose, light box and door from the bug register (hall of Pile o' Crepe). The older regression frame
+# (10624,9516 yaw 4.71) did not show what P4 is about, so it is not used. No reference shot of this pose exists yet.
+id       P4
+title    Lit hall of Pile o' Crepe at new moon, view through the glass and the open door
+expect   Behind the glass it is night, not a grey yard; the street lamp, its pool and the car under it do not go out inside the flashlight beam; the roof edge does not light up when turning.
+date     1993-09-20
+hour     21.0
+moon     0
+power    1
+weather  clear
+tw       both
+masks    1 3 4 12
+step     hall             pos=10623,9514 yaw=1.5708 pitch=0.0 lights=1:10613,10632,9501,9521 flashlight=off
+step     hall_flashlight  pos=10623,9514 yaw=1.5708 pitch=0.0 flashlight=on
+step     outside_turn     pos=TODO flashlight=off
+field    hall             centre  0.30 0.30 0.70 0.70
+field    hall_flashlight  centre  0.30 0.30 0.70 0.70
+todo     Hour: the register gives none; 21:00 is the hour the regression shot the hall at.
+todo     Pitch: the register gives none; 0.0 as in the regression.
+todo     Door 10622-10623,9521: the register wants it open; no door helper yet, check the first shot.
+todo     Step outside_turn (from outside, turning to a lit house 5 squares away): no position recorded anywhere.
+todo     Fields: only a generic centre box; set real ones (glass, door, lamp pool) on the first recording.
