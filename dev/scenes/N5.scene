@@ -1,0 +1,20 @@
+# Quick test N5. Poses: the hotfix-2 regression of 7 December 2026 (section "noc": n5_ulica, n5_dal).
+id       N5
+title    Street with lamps on a new-moon night, power on
+expect   The pools of the street lamps are bright from far away too (not black until you walk up), lit windows glow, between the lamps it is dark.
+date     1993-09-20
+hour     22.0
+moon     0
+power    1
+weather  clear
+tw       both
+masks    1 2 12
+step     street  pos=10931,10015 yaw=4.71 pitch=0.05 flashlight=off
+step     far     pos=10586.5,9300 yaw=1.5708 pitch=0.05 flashlight=off
+field    street  pool      0.25 0.60 0.50 0.95
+field    street  glow      0.50 0.25 0.70 0.50
+field    street  far_dark  0.75 0.05 1.00 0.30
+field    far     lamps     0.10 0.30 0.30 0.50
+field    far     road      0.20 0.50 0.80 0.62
+field    far     between   0.35 0.70 0.90 0.95
+todo     The register notes that street lamps light up only about midnight in July; this scene runs in September at 22:00 as the regression did.

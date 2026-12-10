@@ -1,0 +1,24 @@
+# Quick test L5. Poses and set-up: the hotfix-2 regression of 7 December 2026 (section "gen") and the generator notes
+# of the 6 December regression: house 10727-10736 x 9801-9813, generator outside on 10725,9807.
+id       L5
+title    Generator house from 26 m, flashlight off and on
+expect   Switching the flashlight on and off does not change how the house looks, also with the back to the house.
+date     1993-09-20
+hour     22.5
+moon     0
+power    0
+weather  cloud:0.5
+weather_settle 15
+tw       both
+masks    1 7 17
+step     off       pos=10700.5,9806.5 yaw=0 pitch=0.05 generator=10725,9807 flashlight=off
+step     on        pos=10700.5,9806.5 yaw=0 pitch=0.05 flashlight=on
+step     back_on   pos=10700.5,9806.5 yaw=3.1416 pitch=0.05 flashlight=on
+step     back_off  pos=10700.5,9806.5 yaw=3.1416 pitch=0.05 flashlight=off
+field    off       house   0.46 0.46 0.58 0.58
+field    off       around  0.30 0.60 0.80 0.90
+field    on        house   0.46 0.46 0.58 0.58
+field    on        beam    0.38 0.58 0.62 0.85
+field    back_on   wall    0.62 0.30 0.90 0.60
+field    back_off  wall    0.62 0.30 0.90 0.60
+todo     Which light switches of the house must be on is not written down: the regression left them as the save had them (its P3 step switched 10727,9808 and 10734,9805 on afterwards).

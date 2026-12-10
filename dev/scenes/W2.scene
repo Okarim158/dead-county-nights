@@ -1,0 +1,23 @@
+# Quick test W2. Pose: the hotfix-2 regression of 7 December 2026 (section "wnetrza": w2, w2_lat).
+id       W2
+title    Hall of Pile o' Crepe at full moon, 21:00, no power, then with the flashlight
+expect   Moon patches are cool, not orange, with a faint glow around them; with the flashlight there is no ring on the wall; the roof seen from outside does not light up; the glow does not jump in the doorway and on the stairs.
+date     1993-09-20
+hour     21.0
+moon     4
+power    0
+weather  clear
+weather_settle 15
+tw       both
+masks    3 13 19
+step     hall             pos=10624,9516 yaw=4.71 pitch=0.0 flashlight=off dark=1
+step     hall_flashlight  pos=10624,9516 yaw=4.71 pitch=0.0 flashlight=on
+step     outside          pos=TODO flashlight=off
+step     stairs           pos=TODO flashlight=off
+field    hall             floor  0.20 0.65 0.80 0.95
+field    hall             back   0.35 0.30 0.70 0.60
+field    hall_flashlight  spot   0.35 0.33 0.52 0.68
+field    hall_flashlight  ring   0.35 0.12 0.65 0.30
+field    hall_flashlight  floor  0.20 0.70 0.80 0.95
+todo     Steps outside (the roof seen from outside) and stairs (to the upper floor): no positions recorded anywhere.
+todo     The regression frame of the hall is almost black: it may not show the moon patches the point is about.

@@ -1,0 +1,30 @@
+# Quick test P2. Poses: the hotfix-2 regression of 7 December 2026 (section "mgla": p2_ulica, p2_parking, p2_sklepy).
+id       P2
+title    Dense fog at 23:00 with power, Muldraugh main street, flashlight off and on
+expect   Shop windows and street lamps 13-17 m away drown in the fog (a soft glow stays), the lamp under the canopy 4 m away is clear; a lamp inside the flashlight beam keeps its glow.
+date     1993-09-20
+hour     23.0
+moon     0
+power    1
+weather  dense_fog
+weather_settle 22
+tw       both
+masks    1 14 15 16
+step     street_off   pos=10931,10015 yaw=4.71 pitch=0.05 flashlight=off
+step     parking_off  pos=10613.59,9531.22 yaw=1.9775 pitch=0.0 flashlight=off
+step     shops_off    pos=10897.9,9991.9 yaw=0 pitch=0.0 flashlight=off
+step     street_on    pos=10931,10015 yaw=4.71 pitch=0.05 flashlight=on
+step     parking_on   pos=10613.59,9531.22 yaw=1.9775 pitch=0.0 flashlight=on
+step     shops_on     pos=10897.9,9991.9 yaw=0 pitch=0.0 flashlight=on
+field    street_off   post  0.24 0.10 0.31 0.85
+field    street_off   pool  0.25 0.82 0.50 0.98
+field    street_off   fog   0.50 0.10 0.95 0.60
+field    street_on    post  0.24 0.10 0.31 0.85
+field    street_on    beam  0.40 0.25 0.65 0.70
+field    street_on    fog   0.70 0.10 0.95 0.60
+field    parking_off  lamp  0.24 0.22 0.32 0.45
+field    parking_off  fog   0.40 0.05 0.95 0.50
+field    parking_on   lamp  0.24 0.22 0.32 0.45
+field    shops_off    centre 0.30 0.30 0.70 0.70
+field    shops_on     centre 0.30 0.30 0.70 0.70
+todo     Which frame shows "the lamp under the canopy 4 m away" is not recorded; the three poses are the regression's.

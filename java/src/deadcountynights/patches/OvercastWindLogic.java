@@ -37,6 +37,15 @@ public final class OvercastWindLogic {
     /** 1 while the player has a flashlight on (an item with a cone in the hands or on the belt): oc_grade keeps the beam on
      *  far surfaces of a moonless night, which its floor for the dark would otherwise swallow. */
     static final String FLASHLIGHT = "uOcFlashlight";
+    /** The number of spot records (the player's flashlight, cars' low beams and rear lamps) Viewpoint wrote into its
+     *  SpotRecords block this frame, for oc_grade's headlights. Viewpoint binds that block to the pack's passes by its
+     *  name, but sets its own uSpotCount only on its own programs, and records past the count keep old data (positions
+     *  relative to where the player was then), so the pass cannot use the block without this number. Read from
+     *  WorldRenderer.shadows.spots.count (Viewpoint 0.1.7): the grade pass is used after Spots.draw of the same frame,
+     *  on the same thread. */
+    static final String SPOT_COUNT = "uOcSpotCount";
+    /** SpotRecords holds this many records (Viewpoint's SpotFormat.MAX_SPOTS, the pack's OC_SPOT_RECORDS). */
+    static final int MAX_SPOTS = 33;
     /** The glow of Louisville on the night sky, for oc_grade: see CityGlowLogic. */
     static final String CITY = "uOcCity";
     /** Storm, blizzard, approaching front and lightning flash for oc_air and oc_grade ({@link NativeWeatherLogic}). */
@@ -83,6 +92,11 @@ public final class OvercastWindLogic {
     static Method forwardDir, vectorX, vectorY;
     static Field roomLights, roomLightOn, lampOn, lampX, lampY, lampZ;
     static boolean roomFailed, frameGenFailed, hdrFailed;
+    /** WorldRenderer.shadows (static), ShadowPass.spots and Spots.count: looked up once; after any failure the count
+     *  stays 0 for the rest of the game (the pack then treats every light as it did without the count). */
+    static Field spotShadows, spotSpots, spotCount;
+    static Method spotSetInt;
+    static boolean spotsFailed;
     static FloatBuffer moverBuffer, trailBuffer, fireBuffer;
     static Method hand1, hand2, fullType, emitting;
     static Method setInt, setVec4s, objectList, posX, posY, posZ, isDead, isInvisible, vehicle;
@@ -130,6 +144,7 @@ public final class OvercastWindLogic {
             if (!roomFailed && (Boolean) has.invoke(program, ROOM_LIGHT)) set1.invoke(program, ROOM_LIGHT, roomLight);
             if (!powerFailed && (Boolean) has.invoke(program, GRID_POWER)) set1.invoke(program, GRID_POWER, gridPower);
             if (!flashFailed && (Boolean) has.invoke(program, FLASHLIGHT)) set1.invoke(program, FLASHLIGHT, flashlight);
+            if ((Boolean) has.invoke(program, SPOT_COUNT)) setSpotCount(program);
             if ((Boolean) has.invoke(program, WEATHER))
                 set4.invoke(program, WEATHER, NativeWeatherLogic.storm, NativeWeatherLogic.blizzard, NativeWeatherLogic.front, NativeWeatherLogic.flash);
             if ((Boolean) has.invoke(program, CITY)) set4.invoke(program, CITY, CityGlowLogic.dirX, CityGlowLogic.dirZ, CityGlowLogic.width, CityGlowLogic.strength);
@@ -206,6 +221,44 @@ public final class OvercastWindLogic {
         trailBuffer.put(m, n * 4, n * 4);
         trailBuffer.flip();
         setVec4s.invoke(program, TRAILS, trailBuffer);
+    }
+
+    /** Sets uOcSpotCount: Viewpoint's record count of this frame, 0 while Viewpoint has no shadow pass yet, and 0 for good
+     *  once reading it failed. Never throws: a failure is said once and only turns the headlights off. */
+    static void setSpotCount(Object program) {
+        int n = 0;
+        try {
+            if (!spotsFailed) {
+                if (spotCount == null) {
+                    ClassLoader loader = program.getClass().getClassLoader();
+                    Field shadows = Class.forName("viewpoint.render.WorldRenderer", false, loader).getDeclaredField("shadows");
+                    Field spots = Class.forName("viewpoint.render.ShadowPass", false, loader).getDeclaredField("spots");
+                    Field count = Class.forName("viewpoint.render.Spots", false, loader).getDeclaredField("count");
+                    shadows.setAccessible(true);
+                    spots.setAccessible(true);
+                    count.setAccessible(true);
+                    spotShadows = shadows;
+                    spotSpots = spots;
+                    spotCount = count;
+                }
+                // read every time, not kept: Viewpoint may build a new shadow pass (a reload, a resize)
+                Object pass = spotShadows.get(null);
+                Object spots = pass == null ? null : spotSpots.get(pass);
+                if (spots != null) n = Math.max(0, Math.min(spotCount.getInt(spots), MAX_SPOTS));
+            }
+        } catch (Throwable t) {
+            spotsFailed = true;
+            n = 0;
+            System.out.println("[Dead County Nights] headlights for the shaders off: " + t);
+        }
+        try {
+            // its own handle: setMovers and setFires look up setVec4s together with setInt
+            if (spotSetInt == null) spotSetInt = program.getClass().getMethod("setInt", String.class, int.class);
+            spotSetInt.invoke(program, SPOT_COUNT, n);
+        } catch (Throwable t) {
+            if (!spotsFailed) System.out.println("[Dead County Nights] headlights for the shaders off: " + t);
+            spotsFailed = true;
+        }
     }
 
     static void setFires(Object program) throws Exception {
