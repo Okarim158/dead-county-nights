@@ -214,9 +214,9 @@ void main() {
                 if (planLevel(p, 0.3) < 0) nUnder += 1.0;
                 lvHere = min(lvHere, planLevel(p, 0.3));
             }
-        float old = (uEyeSky > 0.0 ? smoothstep(0.95, 0.55, uEyeSky) : 0.0) * (1.0 - smoothstep(0.15, 0.4, viewOpenness()));
+        float old = (uEyeSky > 0.0 ? (1.0 - smoothstep(0.55, 0.95, uEyeSky)) : 0.0) * (1.0 - smoothstep(0.15, 0.4, viewOpenness()));
         // an eye under open sky (uEyeSky = 1) is always outdoors: next to a house wall the samples hit the building's squares
-        float eyeRoof = uEyeSky > 0.0 ? smoothstep(0.98, 0.85, uEyeSky) : 1.0;
+        float eyeRoof = uEyeSky > 0.0 ? (1.0 - smoothstep(0.85, 0.98, uEyeSky)) : 1.0;
         inside = nKnown >= 3.0 ? smoothstep(0.3, 0.7, nIn / nKnown) * eyeRoof : old;
         under = nKnown >= 3.0 ? smoothstep(0.2, 0.5, nUnder / nKnown) : 0.0;
         if (nKnown < 3.0) lvHere = 0;

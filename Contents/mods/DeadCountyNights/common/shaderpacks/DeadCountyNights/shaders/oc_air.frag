@@ -61,6 +61,13 @@ float ocDetail() { return (OPTION_OC_GRIT / 1.2); }
 #ifndef OPTION_OC_SUN_RAYS
 #define OPTION_OC_SUN_RAYS 0.5
 #endif
+// the sun's rays (step 7) seen from inside a building: the share of their outdoor strength that is kept. From a room
+// the only sky on the screen is the pane of a window, so the fan starts at the window and lies over the room's walls,
+// floor and furniture; at full strength, with a low sun in the pane, it covered a third of the frame and hid what was
+// behind it. 1 = as outdoors (as released up to 2.0's candidate), 0 = no rays indoors. Outdoors nothing changes.
+#ifndef OC_SUN_RAYS_INDOORS
+#define OC_SUN_RAYS_INDOORS 0.25
+#endif
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -319,8 +326,10 @@ void main() {
             // crowns under a low sun burnt out); they belong further out, as shafts through the gaps
             float disc = smoothstep(0.85, 0.97, dot(viewRay(vUv), normalize(uSkySun)));
             // (in fast motion weaker: trees rushing past switch the steps below on and off every frame, and the fan strobes)
+            // (with the eye in a building only a share of them, see OC_SUN_RAYS_INDOORS; uEyeSky as in step 6)
+            float eyeIn = uEyeSky > 0.0 ? 1.0 - smoothstep(0.55, 0.9, uEyeSky) : 0.0;
             float k = OPTION_OC_SUN_RAYS * near * clearSky * smoothstep(0.0, 0.12, uSkySun.y) * (1.0 - 0.8 * disc)
-                    * (1.0 - 0.7 * moveK);
+                    * (1.0 - 0.7 * moveK) * mix(1.0, OC_SUN_RAYS_INDOORS, eyeIn);
             if (k > 0.001) {
                 const int N = 20;
                 vec2 stepUv = toSun * 0.85 / float(N);

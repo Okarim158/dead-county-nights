@@ -14,6 +14,7 @@ ZombieBuddy set up. Nothing here creates such a copy.
 |---|---|
 | `local.env.example` | every machine-dependent path; copy to `local.env` (ignored by git) and fill in |
 | `compile.sh [shaders dir]` | glslangValidator on all 112 variants (7 passes x 4 looks x 4 Windows HDR states); `DEFINES="OC_DEBUG=3"` adds defines after `#version` |
+| `compile-options.sh [shaders dir]` | `compile.sh` once more for each preprocessor branch outside that matrix, one axis at a time: night model 0 and 1, Viewpoint's tone curve as an option, air effects off, flashlight reach Short and Long, Exposure as an option, all of the pack's numeric options defined (9 runs x 112) |
 | `lib.sh` | the library: Lua channel, date and hour, teleport, body turn, weather with True Weathers and without, power, moon, flashlight, checked screenshots, game count, start and stop of a copy, hot reload, mask switch, pack options, scene runner |
 | `copy.sh <n> prepare\|restore\|check\|install-pack [ref]\|start\|stop\|status` | backup and restore of a copy with md5, test set-up, install of the pack from this repository, start and stop |
 | `option.sh <n> <option> <value\|default>` | one of the pack's options (`ocLowMist`, `ocSunRays`, `ocAtmosphere`, `ocStars`, `ocLook`, `ocHdr` ...) in a closed copy's Viewpoint settings, checked against `pack.properties`; applies at the copy's next start (see "Pack options") |
@@ -68,6 +69,7 @@ full check still comes last.
 
 ```sh
 bash dev/compile.sh                                    # 112 compilations
+bash dev/compile-options.sh                            # 9 more runs: the options and the night models outside that matrix
 TW=1 bash dev/copy.sh 2 prepare                        # backup, set-up, pack of the working tree
 bash dev/copy.sh 2 start
 bash dev/run.sh 2 /path/out/tw                         # all scenes, with True Weathers

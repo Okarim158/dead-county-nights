@@ -94,12 +94,17 @@ jar recognises the pack by it (`OvercastSwayLogic.PACK_OPTION`).
 Medium, Long; default Medium) is the flashlight's reach on a dry night; `oc_grade.frag` turns it into `OC_FLASH_RANGE`
 1, 2 or 3.
 
-`ocFog` ("World: Fog density", 0.5 to 1.5, default 1, `kept=true`) multiplies the density of the thick fog that step
-1b2 of `oc_grade.frag` lays over the picture (the game's fog from about 0.9, True Weathers' "Fog" and "Dense fog").
-It does not change the fog and mist of `lib/distance.glsl` under it, nor True Weathers' own fog banks, so the view
-still closes at the far end of Viewpoint's fog; that is why the range stops at 0.5. The value is read in step 1b2
-directly: an option named inside one of the pack's own `#define` lines makes Viewpoint build the pack again at every
-step of a slider.
+`ocFog` ("World: Fog density", 0.5 to 1.5, default 1, `kept=true`) is read in two places. `lib/distance.glsl`
+(`ocFogSlider`) multiplies the optical depth of the game's fog and of the mist by it in Viewpoint's own passes: only in
+fog, not in clear weather and not in falling rain or snow. Step 1b2 of `oc_grade.frag` multiplies the density of the
+thick fog it lays over the picture (the game's fog from about 0.9, True Weathers' "Fog" and "Dense fog") by it, below 1
+by its square, because that layer is the densest one. At 1 both products are the old values to the bit. The far end of
+Viewpoint's fog is not moved (Viewpoint draws no characters or far world past it) and the fog there is still opaque at
+0.5; that is why the range stops at 0.5. `dev/compile.sh` does not
+compile Viewpoint's passes that include `lib/distance.glsl`: after a change there, look for "did not compile" in the
+game's `console.txt` and at a frame with rain and one without. The value is read through a function in both files: an
+option named inside one of the pack's own `#define` lines makes Viewpoint build the pack again at every step of a
+slider.
 
 `ocHdr` ("Windows HDR": Auto, On, Off; default Auto, `kept=true`) is for Windows HDR, which shows an SDR game through
 the piecewise sRGB curve; the pack is tuned on screens that behave like gamma 2.2, and the sRGB curve lifts near-black
