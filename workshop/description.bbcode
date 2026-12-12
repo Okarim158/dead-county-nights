@@ -2,34 +2,35 @@
 
 A shader pack for [b]Project Viewpoint[/b] (Project Zomboid Build 42 in 3D), designed to make nights naturally dark.
 
-Nighttime visibility depends on the moon's phase, its position in the sky, cloud cover and mains power. A full moon lights your surroundings, while a moonless night after the power cut leaves you with only a few metres of visibility. Lamps and lit windows retain their light and colour. Days remain natural, with slightly richer colours and deeper shadows, without a heavy filter.
+Nighttime visibility depends on the moon's phase, its position in the sky and cloud cover. A full moon lights your surroundings, while a moonless night leaves only a few metres of visibility away from lamps. Lamps light rooms and streets in full colour and leave the night around them unchanged. Days remain natural, with slightly richer colours and deeper shadows, without a heavy filter.
 
-[b]A note on True Weathers:[/b] The pack was developed with [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3813908957]Project Viewpoint: True Weathers & Lighting[/url] in mind. The pack is also tuned and tested with Project Viewpoint alone. True Weathers is optional, but recommended if it works with your setup.
+[b]A note on True Weathers:[/b] The pack was developed with [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3813908957]Project Viewpoint: True Weathers & Lighting[/url] in mind. It is also tuned and tested with Project Viewpoint alone. True Weathers is optional, but recommended if it works with your setup.
 
 [h2]Designed for long survival runs[/h2]
 
-Designed for long sessions without excessive glare or distracting effects. Film grain, and a faint coloured eye noise in the dark, appear briefly when a hit shakes the camera, the vignette is subtle, and quick glances at the sky or ground cause less noticeable exposure changes.
+Made for long sessions, without glare or distracting effects. Film grain, and a faint coloured eye noise in the dark, appear briefly when a hit shakes the camera, the vignette is subtle, and quick glances at the sky or ground cause less noticeable exposure changes.
 
-[h2]Look presets[/h2]
+[h2]Looks[/h2]
 
-Choose a look under [i]Dead County Nights: Look presets[/i]. Each works with any quality preset.
+Choose a look under [i]Dead County Nights: Look[/i]. Each works with any quality preset.
 [list]
-[*][b]Default:[/b] The recommended and most thoroughly tested look.
-[*][b]Kinder Nights:[/b] Brighter nights, roughly halfway between Default and Viewpoint's own night. Days are as in Default. Unlit rooms get a little lighter too, but stay dark on moonless nights.
-[*][b]Silent County:[/b] A more stylised daytime look with grey skies, persistent light fog in the distance, muted colours and subdued sunlight. Nights are identical to Default.
-[*][b]Blackout:[/b] Experimental and not fully polished. The darkest nights, with a smaller visibility radius in total darkness and almost nothing visible beyond it. Days are slightly paler. It can be too dark even in illuminated towns.
+[*][b]Standard:[/b] The recommended, most tested look.
+[*][b]Kinder Nights:[/b] Brighter nights, roughly halfway between Standard and Viewpoint's own night. Days are as in Standard. Unlit rooms get a little lighter too, but stay dark on moonless nights.
+[*][b]Silent County:[/b] A more stylised daytime look with grey skies, persistent light fog in the distance, muted colours and subdued sunlight. Nights are identical to Standard.
+[*][b]Blackout:[/b] Experimental, not fully polished. The darkest nights, with a smaller visibility radius in total darkness and almost nothing visible beyond it. Days are slightly paler. It can be too dark even in lit towns.
 [/list]
-If the image is too dark on your display, increase [i]Brightness[/i] (ocBrightness).
+If the image is too dark on your display, increase [i]Screen: Brightness[/i].
 
 [h2]Features[/h2]
 [list]
 [*][b]Moonlight:[/b] How dark it gets outdoors follows the moon's phase, its height in the sky and the clouds.
 [*][b]Natural darkness:[/b] Takes back part of the brightening from Viewpoint's eye adaptation. Unlit buildings remain dark, and visibility decreases with distance. Lamps and lit windows retain their colour and glow.
-[*][b]Limited visibility:[/b] On moonless nights without power, nearby ground and walls remain faintly visible. Adjust the range using [i]Sight radius in total darkness[/i] (ocDarkSight).
+[*][b]Limited visibility:[/b] On moonless nights, away from lamps, nearby ground and walls remain faintly visible. Adjust the range using [i]Night: Sight radius on moonless nights[/i].
+[*][b]Night colours:[/b] Away from lamps, colours fade towards grey at night, as they do for your eyes. [i]Night: Colours[/i] brings back as much of them as you like.
 [*][b]Real night sky:[/b] Adds the brightest real stars and a Milky Way from a model of our galaxy to Viewpoint's sky, as seen over Kentucky at the game's date and hour. Clouds, fog and twilight obscure them; moonlight washes out the Milky Way.
-[*][b]Flashlights:[/b] On moonless nights, the beam creates a soft, warm spot within Viewpoint's existing beam range, while the surroundings remain dark.
+[*][b]Flashlights:[/b] On moonless nights, the beam creates a soft, warm spot within Viewpoint's existing beam range, while the surroundings remain dark. [i]Night: Flashlight reach[/i] sets its reach: up to about 21, 24 or 32 m on a dry night.
 [*][b]Power and light pollution:[/b] While the grid is active, street lamps and lit windows keep shining in the distance, with a warm glow on the horizon towards Louisville. The Louisville glow disappears after the power cut.
-[*][b]Fog and mist:[/b] Knee-high ground mist in calm weather at dawn, in the evening, at night and after rain. Dense fog closes in around the player.
+[*][b]Fog and mist:[/b] Optional knee-high ground mist at dawn, in the evening, at night and after rain (off by default, [i]World: Ground mist[/i]). Dense fog closes in around the player; [i]World: Fog density[/i] makes it thinner or thicker.
 [*][b]Rain and storms:[/b] Subtle lens droplets while outdoors in the rain, a soaked look on the ground afterwards, and lightning that briefly illuminates the world from one side of the sky.
 [*][b]Performance presets:[/b] On Viewpoint's Low preset, the pack keeps nighttime lighting and colour but turns off costly atmospheric and weather effects, for integrated graphics.
 [/list]
@@ -42,13 +43,12 @@ If the image is too dark on your display, increase [i]Brightness[/i] (ocBrightne
 
 The Workshop version of True Weathers was made for an older Viewpoint. On 0.1.7, the pack uses its clouds, fog, storms, wet ground and wind.
 
-The moon phase screenshots were taken without True Weathers.
-
 [h2]Installation[/h2]
 [list]
 [*]Subscribe, enable the mod and its requirements, and launch the game.
-[*]On the first launch, the pack may only appear after restarting the game once.
+[*]On the first launch, the pack may appear only after a restart.
 [*]Select [b]Dead County Nights[/b] in Project Viewpoint's shader pack settings.
+[*]The pack's settings are at the bottom of Graphics > Advanced, from [i]Dead County Nights: Look[/i] down.
 [*]ZombieBuddy will ask you to approve the mod's JAR file. This is expected.
 [/list]
 
@@ -62,14 +62,15 @@ The small Java component (DeadCountyNights.jar), loaded by ZombieBuddy:
 [*]Makes bushes sway in the wind and take light like leaves, and makes grass and bushes bend aside when someone walks through them.
 [*]Keeps the weather's fog, and True Weathers' softened shadows, out of basements and sewers without changing the weather itself.
 [*]Keeps raindrops, vignette and grain fixed on the screen when frame generation is enabled.
+[*]Asks Windows whether HDR is on, for [i]Screen: Windows HDR[/i] on Auto.
 [/list]
 [b]Apart from its copy of the pack and a few log lines, nothing is saved or sent. The mod uses no network connections.[/b]
 
 [h2]Performance and multiplayer[/h2]
 
-For weaker graphics cards, choose the Low shader pack preset in Viewpoint or disable [i]Air and weather effects[/i].
+For weaker graphics cards, choose the Low shader pack preset in Viewpoint or disable [i]World: Air and distance effects[/i].
 
-The pack is client-side and does not need to be installed on the server. It will not work on servers that block shader packs.
+The pack is client-side: the server does not need it. It will not work on servers that block shader packs.
 
 [h2]Known limitations[/h2]
 [list]
@@ -84,6 +85,6 @@ The pack is client-side and does not need to be installed on the server. It will
 Copyright (C) 2026 Okarim. Licensed under GPL-3.0-or-later.
 Source code, including the Milky Way and star data generators: [url=https://github.com/Okarim158/dead-county-nights]github.com/Okarim158/dead-county-nights[/url]
 
-The mod contains no Project Viewpoint files and is neither affiliated with nor endorsed by Project Viewpoint or True Weathers.
+The mod contains no Project Viewpoint files and is not affiliated with or endorsed by Project Viewpoint or True Weathers.
 
 Co-created with Claude.

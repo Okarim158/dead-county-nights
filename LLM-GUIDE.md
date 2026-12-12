@@ -20,7 +20,7 @@ Technical notes for anyone (person or LLM) changing this repository. Player-faci
 | `Contents/mods/DeadCountyNights/42/media/java/client/DeadCountyNights.jar` | the built jar (committed) |
 | `Contents/mods/DeadCountyNights/common/shaderpacks/DeadCountyNights/pack.properties` | options, labels, tooltips, presets |
 | `.../shaders/oc_grade.frag` | the main post pass: colour, night, darkness, fog, lightning, drops, vignette and grain |
-| `.../shaders/oc_air.frag` | extra full-screen pass ("Air and weather effects"): grime, detail, wet ground, haze, sun rays, ground mist |
+| `.../shaders/oc_air.frag` | extra full-screen pass ("World: Air and distance effects"): grime, detail, wet ground, haze, sun rays, ground mist |
 | `.../shaders/oc_sky.frag`, `oc_frame.frag` | night sky (stars, Milky Way) and the frame measurements other passes read |
 | `.../shaders/oc_glow.frag`, `oc_glow_h.frag`, `oc_glow_v.frag` | the glow of lamps and lit windows in dense fog at night (quarter resolution) |
 | `.../shaders/lib/` | shared GLSL: looks (`oc_look.glsl`), distance, plant sway (`oc_wave.glsl`), precipitation look |
@@ -28,6 +28,7 @@ Technical notes for anyone (person or LLM) changing this repository. Player-faci
 | `java/build.sh` | builds the jar |
 | `tools/` | generators for the Milky Way map and the bright-star table ([tools/README.md](tools/README.md)) |
 | `scripts/workshop.sh` | assembles a Workshop upload folder from the committed files |
+| `dev/` | test tools: compile check, test copies, scenes, comparison with a reference ([dev/README.md](dev/README.md)) |
 | `workshop/` | Workshop page: `workshop.txt`, `description.bbcode`, title, tags, preview, screenshots |
 
 ## oc_grade.frag
@@ -72,8 +73,38 @@ copy of the pack and uses no network; for `uOcHdr` it only reads Windows' displa
 All options are in `pack.properties`, each with a label and a tooltip shown in Viewpoint's pack settings. Keep the
 tooltips in plain English and describe what the player sees. `option.<key>.preset.low=` and `.preset.potato=` set the
 values for Viewpoint's Low and Potato shader pack presets; Potato is not selectable in Viewpoint 0.1.7's menu, so player
-texts mention only Low. `ocLook` (Default, Silent County, Kinder Nights, Blackout) is `kept=true`: choosing a quality
-preset keeps the player's look.
+texts mention only Low. Viewpoint shows a pack's options as one flat list below its own (no headings, no pages), in
+the order of `options=`, so the groups are prefixes in the labels ("Screen:", "Night:", "Picture:", "World:", "True
+Weathers:") and the first row is "Dead County Nights: Look".
+
+`kept=true` means that Viewpoint's quality presets do not set the option and that choosing a preset keeps the player's
+value. Every option that costs nothing has it: `ocLook` (Standard, Silent County, Kinder Nights, Blackout; the value
+keys are still `default silent kinder blackout`), `ocHdr`, `ocFlashReach` and the screen, night and picture sliders,
+`ocHaze`, `ocFog`, `gameDay` and `twilight`. Options that cost frames have preset lines instead (an option cannot have both).
+A player's saved value of a `kept` option also survives a later change of its default.
+
+Never reuse the key of a removed option for something else: its old value is still in the players'
+`viewpoint-live.properties` and would come back with the key. Removed so far in this layout: `ocAir`, `ocDehaze` (now
+`ocHaze`: one slider, 1 is the old defaults of both), `ocDetail` (now `ocGrit / 1.2`), `ocSkyBlend` and `ocDarkFloor`
+(fixed values in `oc_grade.frag`), `realLights`, `indoorLight`, `wetWalls`, `leafGlow`. The key `ocMood` must stay: the
+jar recognises the pack by it (`OvercastSwayLogic.PACK_OPTION`).
+
+`ocNightColours` ("Night: Colours", default 0) gives surfaces their own colour back at night, away from lamps (step
+7i1 of `oc_grade.frag`, the same surface colour Kinder Nights uses). `ocFlashReach` ("Night: Flashlight reach": Short,
+Medium, Long; default Medium) is the flashlight's reach on a dry night; `oc_grade.frag` turns it into `OC_FLASH_RANGE`
+1, 2 or 3.
+
+`ocFog` ("World: Fog density", 0.5 to 1.5, default 1, `kept=true`) is read in two places. `lib/distance.glsl`
+(`ocFogSlider`) multiplies the optical depth of the game's fog and of the mist by it in Viewpoint's own passes: only in
+fog, not in clear weather and not in falling rain or snow. Step 1b2 of `oc_grade.frag` multiplies the density of the
+thick fog it lays over the picture (the game's fog from about 0.9, True Weathers' "Fog" and "Dense fog") by it, below 1
+by its square, because that layer is the densest one. At 1 both products are the old values to the bit. The far end of
+Viewpoint's fog is not moved (Viewpoint draws no characters or far world past it) and the fog there is still opaque at
+0.5; that is why the range stops at 0.5. `dev/compile.sh` does not
+compile Viewpoint's passes that include `lib/distance.glsl`: after a change there, look for "did not compile" in the
+game's `console.txt` and at a frame with rain and one without. The value is read through a function in both files: an
+option named inside one of the pack's own `#define` lines makes Viewpoint build the pack again at every step of a
+slider.
 
 `ocHdr` ("Windows HDR": Auto, On, Off; default Auto, `kept=true`) is for Windows HDR, which shows an SDR game through
 the piecewise sRGB curve; the pack is tuned on screens that behave like gamma 2.2, and the sRGB curve lifts near-black

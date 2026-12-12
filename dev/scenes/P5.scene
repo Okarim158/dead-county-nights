@@ -1,0 +1,23 @@
+# Quick test P5. Pose: the hotfix-2 regression of 7 December 2026 (section "wnetrza_b": p5_k0, p5_k4).
+id       P5
+title    Character under a street lamp at night, camera from above, wet ground, new and full moon
+expect   No dark copies of the silhouette and no grey outline around the character; the house wall by the window has no copies of the window frames.
+date     1993-09-20
+hour     1.78
+moon     0
+power    1
+weather  clear
+weather_settle 15
+tw       both
+masks    1 12
+step     new_moon   pos=10897.9,9991.9 yaw=0 pitch=-0.7 wet=1.0,0.5 flashlight=off
+step     full_moon  pos=10897.9,9991.9 yaw=0 pitch=-0.7 moon=4 wet=1.0,0.5 flashlight=off
+step     dry        pos=10897.9,9991.9 yaw=0 pitch=-0.7 moon=0 wet=0,48 tw=only
+field    new_moon   ground  0.30 0.30 0.90 0.80
+field    new_moon   shadow  0.50 0.25 0.90 0.50
+field    new_moon   grass   0.00 0.00 0.30 0.25
+field    full_moon  ground  0.30 0.30 0.90 0.80
+field    full_moon  shadow  0.50 0.25 0.90 0.50
+field    full_moon  grass   0.00 0.00 0.30 0.25
+todo     Wet ground exists only with True Weathers; without it both steps run on dry ground.
+todo     "The house wall by the window" has no pose recorded; this frame shows only the ground under the lamp.

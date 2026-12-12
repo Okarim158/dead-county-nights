@@ -29,7 +29,7 @@ float precipSeen(float dist, float lampsOverSky) { return 1.0; }
 // scattering of lamp light in drops: strongly forward (against the light), weaker backwards
 float precipScatter(float c) {
     float forward = 1.8 * pow(max(c, 0.0), 8.0);
-    float back = 0.55 * smoothstep(-0.5, -0.9, c);
+    float back = 0.55 * (1.0 - smoothstep(-0.9, -0.5, c));
     return forward + back;
 }
 
@@ -49,7 +49,7 @@ vec4 plOut(vec3 color, float a) { a = clamp(a, 0.0, 1.0); return vec4(plSoft(col
 vec4 plDrop(vec2 local, float fade, float seen, vec3 light, vec3 glint, float size, float seed) {
     float across = exp(-local.x * local.x * 5.0);
     float t = local.y * 0.5 + 0.5;                                   // 0 = tail, 1 = head
-    float along = smoothstep(0.0, 0.25, t) * smoothstep(1.0, 0.85, t) * (0.55 + 0.45 * t);
+    float along = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(0.85, 1.0, t)) * (0.55 + 0.45 * t);
     float opacity = mix(0.22, 0.42, plHash(seed)) * (0.7 + 0.3 * size);
     vec3 color = light * 0.9 + glint * 1.6;                          // near lamps the drops glow
     return plOut(color, across * along * opacity * fade * seen);
@@ -61,10 +61,10 @@ vec4 plFlake(vec2 local, float fade, vec3 light, vec3 glint, float seed) {
     float r = length(local);
     float ang = atan(local.y, local.x) + plHash(seed) * 6.2832;
     float edge = 0.78 + 0.1 * cos(ang * 6.0) + 0.06 * cos(ang * 3.0 + plHash(seed + 1.0) * 6.2832);
-    float body = smoothstep(edge, edge * 0.35, r);
-    float core = smoothstep(0.45, 0.0, r);
+    float body = 1.0 - smoothstep(edge * 0.35, edge, r);
+    float core = 1.0 - smoothstep(0.0, 0.45, r);
     float big = step(0.8, plHash(seed + 2.0));                      // every fifth flake: big and blurred
-    float a = mix(body * 0.8 + core * 0.2, smoothstep(1.0, 0.0, r) * 0.45, big) * fade;
+    float a = mix(body * 0.8 + core * 0.2, (1.0 - smoothstep(0.0, 1.0, r)) * 0.45, big) * fade;
     vec3 color = light * 1.12 + glint * (1.2 + 1.5 * core);
     return plOut(color, a);
 }
@@ -78,7 +78,7 @@ vec4 plCrown(vec2 local, float fade, vec3 light, vec3 glint, float life, float s
     for (int i = 0; i < 5; i++) {
         float fi = float(i);
         vec2 at = vec2(-0.8 + 0.4 * fi + 0.15 * (plHash(seed + fi) - 0.5), top + 0.12 * plHash(seed + fi + 7.0));
-        drops += smoothstep(0.09, 0.0, length(vec2(local.x, h) - at));
+        drops += 1.0 - smoothstep(0.0, 0.09, length(vec2(local.x, h) - at));
     }
     float a = clamp(wall + drops * 0.3, 0.0, 1.0) * (1.0 - life) * fade;
     return plOut(light * 1.1 + glint * 1.3, a);

@@ -1,0 +1,19 @@
+# Quick test L2. Poses: the hotfix-2 regression of 7 December 2026 (section "lat": l2_parking, l2_pole).
+id       L2
+title    Flashlight into the distance on a clear new-moon night
+expect   The distance and the horizon do not light up as if in fog; the beam reaches as far as the night allows.
+date     1993-09-20
+hour     22.0
+moon     0
+power    0
+weather  clear
+tw       both
+masks    7 9 17
+step     parking  pos=10613.59,9531.22 yaw=1.9775 pitch=0.0 flashlight=on
+step     field    pos=10909.5,9946 yaw=1.57 pitch=0.0 flashlight=on
+field    parking  near  0.40 0.55 0.65 0.75
+field    parking  far   0.05 0.30 0.95 0.50
+field    parking  sky   0.30 0.00 0.90 0.25
+field    field    near  0.35 0.50 0.60 0.80
+field    field    far   0.00 0.30 0.30 0.50
+field    field    sky   0.00 0.00 0.45 0.25

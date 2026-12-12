@@ -1,0 +1,26 @@
+# Quick test M2. Night pose: the short M2 regression of 7 December 2026 (dense fog 23:30 with power and flashlight);
+# dawn pose: the hotfix-2 regression (section "mgla": m2_swit).
+id       M2
+title    Dense fog at night (23:30) and at dawn (6:30), power on
+expect   No visible edge of the render distance and no trees popping in; the sky is not brighter than the fog over the ground; far windows, fences and lamps are hidden in the fog.
+date     1993-09-20
+hour     23.5
+moon     0
+power    1
+weather  dense_fog
+weather_settle 20
+tw       both
+masks    5 14 15
+step     night             pos=2079.3,6339.2 yaw=0.785 pitch=0.0 flashlight=off
+step     night_flashlight  pos=2079.3,6339.2 yaw=0.785 pitch=0.0 flashlight=on
+step     dawn              pos=10909.5,9946 yaw=0.0 pitch=0.05 flashlight=off weather=dense_fog hour=6.5
+field    night             sky      0.00 0.00 1.00 0.35
+field    night             horizon  0.00 0.40 1.00 0.60
+field    night             ground   0.00 0.65 1.00 1.00
+field    night_flashlight  sky      0.00 0.00 1.00 0.35
+field    night_flashlight  horizon  0.00 0.40 1.00 0.60
+field    dawn              sky      0.00 0.00 1.00 0.35
+field    dawn              horizon  0.00 0.40 1.00 0.60
+field    dawn              ground   0.00 0.65 1.00 1.00
+todo     The night step without the flashlight was never shot (the regression had the flashlight on); same pose.
+todo     "Also towards the sun": the dawn pose looks east (yaw 0) as the regression did; the sun's direction was not measured.

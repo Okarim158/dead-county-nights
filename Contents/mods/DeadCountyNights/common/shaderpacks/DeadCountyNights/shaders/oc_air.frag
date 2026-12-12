@@ -38,23 +38,35 @@ uniform float uMist;                  // Viewpoint's mist: fog, rain, snow, dawn
 uniform vec4 uOcWeather;              // storm, blizzard, front, flash (this mod's Java part, see ocFogHaze below)
 uniform vec4 uOcPlayer;               // player's feet in the scene (w = 1 when set by this mod's Java part, without it w = 0)
 
-#ifndef OPTION_OC_AIR
-#define OPTION_OC_AIR 0.35
+// World: Distance haze, 0..2 (1: the pack's balance): the strength of the haze of step 3 is 0.35 at 1 and rises to its
+// full 1.0 at 2; oc_grade.frag takes off Viewpoint's white veil by the same slider
+#ifndef OPTION_OC_HAZE
+#define OPTION_OC_HAZE 1.0
 #endif
+// (ocAir and ocDetail are functions and not macros: Viewpoint takes a slider named inside a pack's own macro for one
+//  that needs a fixed number in the source, and then links the whole pack again at every step of any slider while
+//  the options window is open; see ocVpExposure in lib/oc_light.glsl)
+float ocAir() { return (OPTION_OC_HAZE <= 1.0 ? 0.35 * OPTION_OC_HAZE : 0.35 + 0.65 * (OPTION_OC_HAZE - 1.0)); }
+// World: Grime and texture: the grime of steps 1a and 1c and the local contrast of step 1b (0.5 at the default 0.6)
 #ifndef OPTION_OC_GRIT
 #define OPTION_OC_GRIT 0.6
 #endif
-#ifndef OPTION_OC_DETAIL
-#define OPTION_OC_DETAIL 0.5
-#endif
-#ifndef OPTION_OC_GROUND_MIST
-#define OPTION_OC_GROUND_MIST 1.0
+float ocDetail() { return (OPTION_OC_GRIT / 1.2); }
+#ifndef OPTION_OC_LOW_MIST
+#define OPTION_OC_LOW_MIST 0.0
 #endif
 #ifndef OPTION_OC_WET_LOOK
 #define OPTION_OC_WET_LOOK 1.0
 #endif
 #ifndef OPTION_OC_SUN_RAYS
 #define OPTION_OC_SUN_RAYS 0.5
+#endif
+// the sun's rays (step 7) seen from inside a building: the share of their outdoor strength that is kept. From a room
+// the only sky on the screen is the pane of a window, so the fan starts at the window and lies over the room's walls,
+// floor and furniture; at full strength, with a low sun in the pane, it covered a third of the frame and hid what was
+// behind it. 1 = as outdoors (as released up to 2.0's candidate), 0 = no rays indoors. Outdoors nothing changes.
+#ifndef OC_SUN_RAYS_INDOORS
+#define OC_SUN_RAYS_INDOORS 0.25
 #endif
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -225,7 +237,7 @@ void main() {
 
         // 1b. texture: local brightness contrast of near surfaces (up to ~20 m); the average only from neighbours on the same
         //     surface (similar depth), otherwise a light/dark glow forms round characters and poles
-        if (OPTION_OC_DETAIL > 0.0 && d < 20.0) {
+        if (ocDetail() > 0.0 && d < 20.0) {
             float L = dot(c, LUMA), blur = 0.0, wsum = 0.0;
             for (int i = 0; i < 8; i++) {
                 float a = float(i) * 0.785398;
@@ -239,7 +251,7 @@ void main() {
             // only up close (up to ~20 m): further away sharpening before TAA amplifies the jitter of tree crowns and distant
             // trees flicker when walking
             // (none in fast motion: edges sharpened before the TAA crawl once it drops its history)
-            float gain = 1.0 + OPTION_OC_DETAIL * 1.2 * (1.0 - smoothstep(8.0, 20.0, d)) * (1.0 - uNight) * (1.0 - moveK);
+            float gain = 1.0 + ocDetail() * 1.2 * (1.0 - smoothstep(8.0, 20.0, d)) * (1.0 - uNight) * (1.0 - moveK);
             float Ln = max(blur + (L - blur) * gain, 0.0);
             c *= Ln / max(L, 1e-5);
         }
@@ -282,9 +294,9 @@ void main() {
         }
 
         // 3. air in the distance (from ~40 m), in the colour of the sky, denser in rain and fog, never a full wall
-        if (OPTION_OC_AIR > 0.0 && !underground) {
+        if (ocAir() > 0.0 && !underground) {
             float start = mix(40.0, 15.0, max(rain, haze));
-            float density = OPTION_OC_AIR * (0.0035 + 0.006 * rain + 0.008 * haze);
+            float density = ocAir() * (0.0035 + 0.006 * rain + 0.008 * haze);
             float amount = 1.0 - exp(-max(d - start, 0.0) * density);
             amount = min(amount, 0.55 + 0.25 * max(rain, haze));
             vec3 sky = uSkyLevel;
@@ -314,8 +326,10 @@ void main() {
             // crowns under a low sun burnt out); they belong further out, as shafts through the gaps
             float disc = smoothstep(0.85, 0.97, dot(viewRay(vUv), normalize(uSkySun)));
             // (in fast motion weaker: trees rushing past switch the steps below on and off every frame, and the fan strobes)
+            // (with the eye in a building only a share of them, see OC_SUN_RAYS_INDOORS; uEyeSky as in step 6)
+            float eyeIn = uEyeSky > 0.0 ? 1.0 - smoothstep(0.55, 0.9, uEyeSky) : 0.0;
             float k = OPTION_OC_SUN_RAYS * near * clearSky * smoothstep(0.0, 0.12, uSkySun.y) * (1.0 - 0.8 * disc)
-                    * (1.0 - 0.7 * moveK);
+                    * (1.0 - 0.7 * moveK) * mix(1.0, OC_SUN_RAYS_INDOORS, eyeIn);
             if (k > 0.001) {
                 const int N = 20;
                 vec2 stepUv = toSun * 0.85 / float(N);
@@ -345,7 +359,7 @@ void main() {
     // 6. ground mist at dawn, in the evening and after rain, in light wind: patches drift with the wind, the character
     //    and what is right next to it stay clear (from ~2 m), the distance near the ground sinks in milk, the sky above
     //    stays clear. Only with the eyes outdoors and above ground (not in a building or in sewers).
-    if (OPTION_OC_GROUND_MIST > 0.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
+    if (OPTION_OC_LOW_MIST > 0.0 && abs(determinant(uPlainViewProjection)) > 1e-12) {
         // wind: True Weathers' when it runs; otherwise none (wind is Viewpoint's own business, the pack does not read it)
         vec2 air = uTWActive > 0.5 ? uTWWind.xy : vec2(0.0);
         float calm = 1.0 - smoothstep(3.0, 10.0, length(air));            // wide threshold: gusts do not switch the mist on and off
@@ -354,7 +368,7 @@ void main() {
         float wet = clamp(uWet * (1.0 - 0.7 * rain), 0.0, 1.0);          // after rain, not during a downpour
         float outside = uEyeSky > 0.0 ? smoothstep(0.55, 0.9, uEyeSky) : 1.0;
         // after rain the mist also appears by day, but weaker in full sun (it burns off)
-        float k = OPTION_OC_GROUND_MIST * calm * max(0.7 * lowSun, wet * (0.35 + 0.65 * lowSun)) * outside * (1.0 - 0.5 * haze);
+        float k = OPTION_OC_LOW_MIST * calm * max(0.7 * lowSun, wet * (0.35 + 0.65 * lowSun)) * outside * (1.0 - 0.5 * haze);
         if (k > 0.001) {
             mat4 inv = uInvPlainViewProjection;
             vec4 e4 = inv * vec4(0.0, 0.0, -1.0, 1.0);

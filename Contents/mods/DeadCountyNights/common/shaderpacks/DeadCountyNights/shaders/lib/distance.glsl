@@ -51,6 +51,24 @@ const float OC_CALM_MIST = 0.15;                    // the most of Viewpoint's c
 const float OC_CLEAR_REACH = 3072.0;                // far end of Viewpoint's fog in clear air (0.1.7), units
 const float OC_FOGGY_END = 40.0;                    // far end of Viewpoint's fog in the densest fog, units
 
+// World: Fog density (this pack's slider, 0.5..1.5, 1: the fog as it is). Viewpoint hands a pack's options to its own
+// passes as well, so the slider reaches this file; without it the value is 1. Read through a function: named in
+// another macro's body or in a line with a fixed value before it, Viewpoint would take the slider for one that needs a
+// number in the source and build every shader again at each step of it.
+#ifndef OPTION_OC_FOG
+#define OPTION_OC_FOG 1.0
+#endif
+float ocFogDensity() { return float(OPTION_OC_FOG); }
+// What the slider does to the optical depth of the game's fog and of the mist: times the slider in fog, times 1 (to the
+// bit) at the slider's 1, in clear weather (the fog's far end near the clear reach: the weather's fog under 0.15) and
+// in falling rain or snow, whose haze is not the slider's business. The fog's far end, where Viewpoint stops drawing
+// characters, cars and the far world, is not moved: at 0.5 the fog there is still opaque (optical depth 6.9).
+float ocFogSlider(vec2 fogRange) {
+    float fog = clamp((OC_CLEAR_REACH - fogRange.y) / (OC_CLEAR_REACH - OC_FOGGY_END), 0.0, 1.0);
+    float w = smoothstep(0.15, 0.3, fog) * (1.0 - smoothstep(0.05, 0.3, max(uRain, uSnow)));
+    return 1.0 + (ocFogDensity() - 1.0) * w;
+}
+
 // how much of the frame's mist comes from rain: 0 without rain, or when the weather's own fog is denser than the rain's
 float ocRainMist() {
     float rainPart = 0.1 + 0.55 * uRain;
@@ -92,7 +110,7 @@ float ocMistAmount(vec2 fogRange) {
 
 // mist extinction per unit at the ground
 float ocMistSigma(vec2 fogRange) {
-    return ocMistAmount(fogRange) * (OC_KOSCHMIEDER / OC_MIST_RANGE);
+    return ocMistAmount(fogRange) * (OC_KOSCHMIEDER / OC_MIST_RANGE) * ocFogSlider(fogRange);
 }
 
 // mist optical depth from the eye to a point this many units away whose height differs by rise; outside rooms only, and
@@ -135,7 +153,7 @@ vec3 ocGain(vec3 x) {
 
 // How much of a point is hidden, 0..1: one minus the brightness-weighted transmittance of the medium distanceFog draws
 float distanceShare(vec3 pos, float d, float fogDepth, vec2 fogRange, vec2 haze) {
-    float tauRest = ocMistTau(pos, d, pos.y - uEye.y, fogRange) + ocFogTau(fogAt(fogDepth, fogRange));
+    float tauRest = ocMistTau(pos, d, pos.y - uEye.y, fogRange) + ocFogSlider(fogRange) * ocFogTau(fogAt(fogDepth, fogRange));
     return 1.0 - dot(exp(-(ocAirTau(d) + vec3(tauRest))), OC_REC709);
 }
 
@@ -146,7 +164,7 @@ vec3 distanceFog(vec3 color, vec3 pos, vec3 view, float d, float fogDepth, vec2 
 
     vec3 tauAir = ocAirTau(d);
     float tauMist = ocMistTau(pos, d, view.y * d, fogRange);
-    float tauFog = ocFogTau(fogAt(fogDepth, fogRange));
+    float tauFog = ocFogSlider(fogRange) * ocFogTau(fogAt(fogDepth, fogRange));
     vec3 tau = tauAir + vec3(tauMist + tauFog);
 
     vec3 source = tauAir * airLight + tauMist * mistGlow + tauFog * ocFogEnd(view, horizon, fogRange); // sum of tau * S

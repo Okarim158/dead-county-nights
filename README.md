@@ -2,7 +2,8 @@
 
 A shader pack for [Project Viewpoint](https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528), the mod that
 renders Project Zomboid (Build 42) in 3D. It makes nights naturally dark: how dark depends on the moon (phase, height,
-clouds) and the mains power. Lamps and lit windows keep their light, and days stay natural.
+clouds), with or without mains power. Lamps and lit windows light what they reach, in full colour, and days stay
+natural.
 
 Steam Workshop: [Dead County Nights](https://steamcommunity.com/sharedfiles/filedetails/?id=3850612804)
 
@@ -25,7 +26,8 @@ detection, no Louisville glow, no bushes in the wind, no Windows HDR detection).
 
 ## Performance
 
-On a weaker graphics card, choose Viewpoint's Low shader pack preset or turn off "Air and weather effects".
+On a weaker graphics card, choose Viewpoint's Low shader pack preset or turn off "World: Air and distance effects".
+The pack's options are at the bottom of Viewpoint's Graphics > Advanced page, from "Dead County Nights: Look" down.
 
 ## What the jar does
 
@@ -59,6 +61,7 @@ JDK=/path/to/jdk ZB=/path/to/ZombieBuddy.jar PZJAR=/path/to/projectzomboid.jar b
 | `Contents/mods/DeadCountyNights/` | the mod: `mod.info`, jar, shader pack (`common/shaderpacks/DeadCountyNights/`) |
 | `java/` | source of the Java part |
 | `tools/` | generators for the Milky Way map and the bright-star table ([tools/README.md](tools/README.md)) |
+| `dev/` | test tools: compile check, test copies, scenes, comparison with a reference ([dev/README.md](dev/README.md)) |
 | `workshop/` | Workshop page files |
 
 ## License
