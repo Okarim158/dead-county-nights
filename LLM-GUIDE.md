@@ -5,7 +5,7 @@ Technical notes for anyone (person or LLM) changing this repository. Player-faci
 
 ## What this is
 
-- A shader pack for Project Viewpoint 0.1.7 (Project Zomboid Build 42.22) plus a small Java part loaded by ZombieBuddy.
+- A shader pack for Project Viewpoint 0.1.7 and 0.1.7.1 (Project Zomboid Build 42.22 and 42.23) plus a small Java part loaded by ZombieBuddy.
 - The pack is built on Viewpoint's default pack (`base=default` in `pack.properties`). Light, shadows, sky and cloud
   shapes are Viewpoint's; the pack changes colour and tone, adds the night (darkness, night sky, Louisville glow),
   fog, mist, raindrops on the view and other screen effects. No Viewpoint files are in this repository.
@@ -46,7 +46,7 @@ Windows HDR encoding (option `ocHdr`, see below) is the very last step and must 
 there). It recognises its own copy by the first line of `pack.properties` and restores it on every start; a folder
 whose first line was changed counts as hand-made and is left alone.
 
-`ViewpointVersion` applies the patches only on versions listed in `ViewpointVersion.TESTED` (now 0.1.7). On any other
+`ViewpointVersion` applies the patches only on versions listed in `ViewpointVersion.TESTED` (now 0.1.7 and 0.1.7.1). On any other
 version they stay off and the log says so. Patches (`patches/`, each `X` with its logic in `XLogic`, because the patch
 code is pasted into Viewpoint's classes and may only call public methods):
 

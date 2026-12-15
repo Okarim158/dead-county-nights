@@ -23,7 +23,7 @@ import me.zed_0xff.zombie_buddy.PatchEngine;
 public final class ViewpointVersion {
     /** Viewpoint versions the patches were tested with, one number per part (major, minor, patch, build). The only
      *  list to change for a new Viewpoint release. */
-    static final int[][] TESTED = {{0, 1, 7}};
+    static final int[][] TESTED = {{0, 1, 7}, {0, 1, 7, 1}};
     static final String PATCHES = "deadcountynights.patches";
     /** Game classes the patches change that the game has already loaded when they go on (see
      *  {@link #describeLoadedTargets}). */

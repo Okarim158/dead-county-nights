@@ -11,7 +11,7 @@ Technical details for developers and LLM assistants: [LLM-GUIDE.md](LLM-GUIDE.md
 
 ## Requirements
 
-- [Project Viewpoint](https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528) 0.1.7, game Build 42.22
+- [Project Viewpoint](https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528) 0.1.7 and 0.1.7.1, game Build 42.22 and 42.23
 - [ZombieBuddy](https://steamcommunity.com/sharedfiles/filedetails/?id=3619862853) (loads the Java part)
 - Optional: [True Weathers & Lighting](https://steamcommunity.com/sharedfiles/filedetails/?id=3813908957)
 
