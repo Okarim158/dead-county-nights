@@ -11,7 +11,7 @@ Technical details for developers and LLM assistants: [LLM-GUIDE.md](LLM-GUIDE.md
 
 ## Requirements
 
-- [Project Viewpoint](https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528) 0.1.7 and 0.1.7.1, game Build 42.22 and 42.23
+- [Project Viewpoint](https://steamcommunity.com/sharedfiles/filedetails/?id=3809306528) 0.1.7, 0.1.7.1 and 0.1.7.2, game Build 42.22 and 42.23
 - [ZombieBuddy](https://steamcommunity.com/sharedfiles/filedetails/?id=3619862853) (loads the Java part)
 - Optional: [True Weathers & Lighting](https://steamcommunity.com/sharedfiles/filedetails/?id=3813908957)
 
@@ -36,13 +36,16 @@ The pack's options are at the bottom of Viewpoint's Graphics > Advanced page, fr
 - Passes game values to the shaders: wind, player position, room light, power and flashlight, Louisville's glow,
   nearby characters.
 - Sways bushes in the wind and lets grass and bushes part around characters.
+- Gives cars' headlights a stronger, longer and wider low beam on the road ("Night: Headlights"), except in dense fog.
 - Treats the land far from houses and street lamps as without power, so the wilds stay dark while the grid is up.
 - Keeps weather fog out of cellars and sewers, and keeps raindrops, vignette and grain on the screen with frame
   generation.
 - Checks whether Windows HDR is on for the game's screen (it only reads Windows' display settings), for the pack's
   "Windows HDR" option on Auto: with HDR on, Windows shows the game with lifted, greyish darks, and the pack corrects
   that.
-- Saves nothing besides its copy of the pack and uses no network. Its patches run only on tested Viewpoint versions.
+- Saves nothing besides its copy of the pack and uses no network. Its patches run on the tested Viewpoint versions and
+  on any other version in which nothing they hook into has changed; otherwise they stay off and the console says what
+  changed.
 
 ## Building the jar
 

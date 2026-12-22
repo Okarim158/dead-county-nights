@@ -23,9 +23,10 @@ package deadcountynights;
  *   <li>{@link PackInstaller} copies the bundled pack into Viewpoint's pack folder. It runs always, whatever the
  *       Viewpoint version, because it changes no Viewpoint class.</li>
  *   <li>{@link ViewpointVersion} applies the patches in {@code deadcountynights.patches} (plant sway, wind, the
- *       values the shaders get from the game) only for Viewpoint versions this release was tested with. They live in
- *       a sub-package on purpose: ZombieBuddy applies by itself only the patches of the exact package named in
- *       mod.info, so nothing is patched unless the version check passes.</li>
+ *       values the shaders get from the game) for Viewpoint versions this release was tested with, and for any other
+ *       version in which {@link ViewpointHooks} finds everything the patches hook into unchanged. They live in a
+ *       sub-package on purpose: ZombieBuddy applies by itself only the patches of the exact package named in mod.info,
+ *       so nothing is patched unless that check passes.</li>
  * </ul>
  */
 public final class Main {

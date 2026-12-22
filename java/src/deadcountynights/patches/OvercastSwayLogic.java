@@ -4,24 +4,28 @@ package deadcountynights.patches;
 
 import java.lang.reflect.Method;
 
-/** The work behind OvercastSway (the patch code is pasted into Viewpoint's class, so it only calls public methods here). */
+/** The work behind OvercastSway (the patch code is pasted into Viewpoint's class, so it only calls public methods here).
+ *  Every field and method of Viewpoint or the game looked up here by reflection is also listed in
+ *  ViewpointHooks.REFLECTED, which looks for them before the patches go on: change both together. */
 public final class OvercastSwayLogic {
-    static final String FILE = "mesh_vertex.glsl";
+    /** Public, like the anchors below, for ViewpointHooks: it looks for them in Viewpoint's jar before the patches go on
+     *  (constants, so reading them does not load this class). */
+    public static final String FILE = "mesh_vertex.glsl";
     static final String WAVE = "lib/oc_wave.glsl";
     static final String WAVE_INCLUDE = "#include \"" + WAVE + "\"";
     static final String MARK = "// Dead County Nights: plant sway (" + WAVE + ")";
     /** The pack this is for: its folder name, or (packs renamed by hand, older builds) one of its own options. */
     static final String PACK_ID = "DeadCountyNights", PACK_OPTION = "ocMood";
-    static final String INCLUDE_FROM = "#include \"lib/corpse_card.glsl\"";
+    public static final String INCLUDE_FROM = "#include \"lib/corpse_card.glsl\"";
     static final String INCLUDE_TO = INCLUDE_FROM + "\n" + MARK + "\n" + WAVE_INCLUDE;
-    static final String SWAY_FROM = "    v.pos = plant.pos; v.flags = plant.flags;";
+    public static final String SWAY_FROM = "    v.pos = plant.pos; v.flags = plant.flags;";
     /** Plant cards: Viewpoint sways them in the wind itself (lib/plant.glsl), so they only get the push of characters. */
     static final String SWAY_TO = "    v.pos = plant.pos + ocPlantPush(v.mesh.xyz, plant.pos, plant.foot); v.flags = plant.flags;";
     /** Standing tile meshes marked as foliage (short normals, see BushFoliage): bushes sway like plants. */
-    static final String TILE_FROM = "  v.local = vec3(-v.pos.x, v.pos.y - v.mesh.w, -v.pos.z);";
+    public static final String TILE_FROM = "  v.local = vec3(-v.pos.x, v.pos.y - v.mesh.w, -v.pos.z);";
     static final String TILE_TO = "  if (onPlane && dot(v.normal, v.normal) < 0.6) v.pos += ocSway(v.mesh.xyz, v.pos, foot);\n" + TILE_FROM;
     /** Model-pack models whose normals are shorter than 1 (leafy models): they sway like the tiles above. */
-    static final String MODEL_FROM = "    foot = model.foot; standing = true;";
+    public static final String MODEL_FROM = "    foot = model.foot; standing = true;";
     static final String MODEL_TO = MODEL_FROM + "\n    if (dot(v.normal, v.normal) < 0.6) v.pos += ocSway(v.mesh.xyz, v.pos, foot);";
 
     /**
@@ -31,8 +35,8 @@ public final class OvercastSwayLogic {
      * made trees race for a few seconds and then stand still. Here the pace is fixed (that of strength 0.75); the
      * strength still sets how far they lean.
      */
-    static final String PLANT_FILE = "plant.glsl";
-    static final String PLANT_FROM = "  float t = uPlantSway.z * (grass ? 1.7 : 0.9) * (0.8 + 0.4 * strength) + phase;";
+    public static final String PLANT_FILE = "plant.glsl";
+    public static final String PLANT_FROM = "  float t = uPlantSway.z * (grass ? 1.7 : 0.9) * (0.8 + 0.4 * strength) + phase;";
     static final String PLANT_TO = "  float t = uPlantSway.z * (grass ? 1.7 : 0.9) * 1.1 + phase;   // Dead County Nights: fixed pace";
 
     static boolean warned, said, already, plantWarned, plantSaid;
@@ -44,6 +48,12 @@ public final class OvercastSwayLogic {
         try {
             if (source != null && name != null && (name.equals(PLANT_FILE) || name.endsWith("/" + PLANT_FILE)))
                 return plantPace(name, args, source);
+            if (source != null && name != null && HeadlightsLogic.isSpots(name))
+                return HeadlightsLogic.inject(name, args, source);
+            if (source != null && name != null && HeadlightsLogic.isGlint(name))
+                return WallLightLogic.injectLight(name, args, HeadlightsLogic.injectGlint(name, args, source));
+            if (source != null && name != null && WallLightLogic.isBounce(name))
+                return WallLightLogic.injectBounce(name, args, source);
             if (source == null || name == null || !name.endsWith(FILE)) return source;
             Object pack = activePackIfOurs(args);
             if (pack == null) return source;

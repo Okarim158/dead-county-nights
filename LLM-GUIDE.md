@@ -5,7 +5,7 @@ Technical notes for anyone (person or LLM) changing this repository. Player-faci
 
 ## What this is
 
-- A shader pack for Project Viewpoint 0.1.7 and 0.1.7.1 (Project Zomboid Build 42.22 and 42.23) plus a small Java part loaded by ZombieBuddy.
+- A shader pack for Project Viewpoint 0.1.7, 0.1.7.1 and 0.1.7.2 (Project Zomboid Build 42.22 and 42.23) plus a small Java part loaded by ZombieBuddy.
 - The pack is built on Viewpoint's default pack (`base=default` in `pack.properties`). Light, shadows, sky and cloud
   shapes are Viewpoint's; the pack changes colour and tone, adds the night (darkness, night sky, Louisville glow),
   fog, mist, raindrops on the view and other screen effects. No Viewpoint files are in this repository.
@@ -23,8 +23,8 @@ Technical notes for anyone (person or LLM) changing this repository. Player-faci
 | `.../shaders/oc_air.frag` | extra full-screen pass ("World: Air and distance effects"): grime, detail, wet ground, haze, sun rays, ground mist |
 | `.../shaders/oc_sky.frag`, `oc_frame.frag` | night sky (stars, Milky Way) and the frame measurements other passes read |
 | `.../shaders/oc_glow.frag`, `oc_glow_h.frag`, `oc_glow_v.frag` | the glow of lamps and lit windows in dense fog at night (quarter resolution) |
-| `.../shaders/lib/` | shared GLSL: looks (`oc_look.glsl`), distance, plant sway (`oc_wave.glsl`), precipitation look |
-| `java/src/deadcountynights/` | `Main`, `PackInstaller`, `ViewpointVersion`, `patches/` |
+| `.../shaders/lib/` | shared GLSL: looks (`oc_look.glsl`), distance, plant sway (`oc_wave.glsl`), cars' low beams (`oc_headlights.glsl`), light that stops at walls (`oc_walls.glsl`, `oc_bounce.glsl`), precipitation look |
+| `java/src/deadcountynights/` | `Main`, `PackInstaller`, `ViewpointVersion`, `ViewpointHooks`, `patches/` |
 | `java/build.sh` | builds the jar |
 | `tools/` | generators for the Milky Way map and the bright-star table ([tools/README.md](tools/README.md)) |
 | `scripts/workshop.sh` | assembles a Workshop upload folder from the committed files |
@@ -46,14 +46,42 @@ Windows HDR encoding (option `ocHdr`, see below) is the very last step and must 
 there). It recognises its own copy by the first line of `pack.properties` and restores it on every start; a folder
 whose first line was changed counts as hand-made and is left alone.
 
-`ViewpointVersion` applies the patches only on versions listed in `ViewpointVersion.TESTED` (now 0.1.7 and 0.1.7.1). On any other
-version they stay off and the log says so. Patches (`patches/`, each `X` with its logic in `XLogic`, because the patch
-code is pasted into Viewpoint's classes and may only call public methods):
+`ViewpointVersion` decides whether the patches go on, and the console line says which way it went. On a version listed
+in `ViewpointVersion.TESTED` (tried in the game: now 0.1.7, 0.1.7.1 and 0.1.7.2) they go on. On any other version, or
+when the version can't be read, `ViewpointHooks` first looks whether everything the patches hook into is unchanged:
+
+- the class and method of every `@Patch` in `patches/`, with what its advice takes from that method (arguments, the
+  returned value, the object). This is read from the patch classes themselves, so a new patch is covered without being
+  listed anywhere;
+- the fields and methods of Viewpoint and the game that the `*Logic` classes look up by reflection, and the patched
+  methods with the argument types those classes rely on. Nothing in the patch classes names them, so they are listed by
+  hand in `ViewpointHooks.REFLECTED`: change that list together with the lookup;
+- the lines of Viewpoint's `lib/mesh_vertex.glsl` and `lib/plant.glsl` that `OvercastSwayLogic` extends, and of its
+  `lib/spots.glsl`, its `lib/flash_bounce.glsl` and the default pack's `light.frag` that `HeadlightsLogic` and
+  `WallLightLogic` extend (one more line of `light.frag` is not checked: without it only the reflection of headlights on a
+  wet road is too bright).
+
+If all of Viewpoint's places are there, the patches go on. If one is missing or changed, no patch is applied and the
+console names it. A place in the game or in another mod (True Weathers) that is not as expected is only named: the same
+game and mods are there on a tested version too, and the part of a `*Logic` class that reads it switches itself off. It
+is all of the patches or none, because they depend on each other (`OvercastWind` hands the other patches' values to the
+shaders, `UndergroundAir` opens a window in one patched method and closes it in another). Add a version to `TESTED`
+after it was tested in the game.
+
+`ViewpointHooks` loads no class: it reads the class files as resources of the class path. A class loaded before the
+patches are on is patched by retransformation, and classes first loaded during that stay unpatched for every mod (see
+`ViewpointVersion.describeLoadedTargets`). Keep it that way.
+
+Patches (`patches/`, each `X` with its logic in `XLogic`, because the patch code is pasted into Viewpoint's classes and
+may only call public methods):
 
 | Patch | What it does |
 |---|---|
 | `OvercastWind` | sets the pack's uniforms on every program that declares them (list below) |
 | `OvercastSway` | injects `lib/oc_wave.glsl` into Viewpoint's vegetation shader: bushes in the wind, plants parting around characters |
+| `HeadlightsLogic` | called from `OvercastSway`: injects `lib/oc_headlights.glsl` into `spotLight` of Viewpoint's `lib/spots.glsl` (more light from cars' low beams on surfaces; the light in the air and on rain stays Viewpoint's, and so does the mirror reflection of an oncoming car's lamps on wet ground, `spotHighlight` in the `light.frag` of Viewpoint's default pack) and works out `uOcHeadlights` from the weather (more on a wet road, none in dense fog and by day) |
+| `WallLightLogic` | called from `OvercastSway`: includes `lib/oc_walls.glsl` in `light.frag` and `lib/oc_bounce.glsl` in `lib/flash_bounce.glsl`, where the flashlight's bounced light (`lib/flash_bounce.glsl`) and lamps without a shadow map (`lib/spots.glsl`: cars past Viewpoint's "Headlight shadows") then stop at the walls, doors and floors of Viewpoint's floor plan. The include has to stand alone on its line: Viewpoint does not see it otherwise and the program does not compile |
+| `FirstPersonTorch` | first person only: gives the big yellow flashlight (`Base.Torch`, the one with a cone over 50 degrees) a softer beam, so it does not flood the whole picture as Viewpoint's 70 degree cone does with the lens at the eye. Third person is not touched |
 | `BushFoliage` | gives bush meshes foliage normals so they take light like leaves and can sway |
 | `CityGlowLogic` | direction and strength of Louisville's glow (`uOcCity`) |
 | `LocalPowerLogic` | mains power round the player (`uOcGridPower`): the grid at the player's square, full within 40 squares of a building or 16 of a lit street lamp, none beyond 90 and 30, so the wilds stay dark while the grid is up |
@@ -79,7 +107,7 @@ Weathers:") and the first row is "Dead County Nights: Look".
 
 `kept=true` means that Viewpoint's quality presets do not set the option and that choosing a preset keeps the player's
 value. Every option that costs nothing has it: `ocLook` (Standard, Silent County, Kinder Nights, Blackout; the value
-keys are still `default silent kinder blackout`), `ocHdr`, `ocFlashReach` and the screen, night and picture sliders,
+keys are still `default silent kinder blackout`), `ocHdr`, `ocFlashReach`, `ocHeadlights` and the screen, night and picture sliders,
 `ocHaze`, `ocFog`, `gameDay` and `twilight`. Options that cost frames have preset lines instead (an option cannot have both).
 A player's saved value of a `kept` option also survives a later change of its default.
 
@@ -93,6 +121,11 @@ jar recognises the pack by it (`OvercastSwayLogic.PACK_OPTION`).
 7i1 of `oc_grade.frag`, the same surface colour Kinder Nights uses). `ocFlashReach` ("Night: Flashlight reach": Short,
 Medium, Long; default Medium) is the flashlight's reach on a dry night; `oc_grade.frag` turns it into `OC_FLASH_RANGE`
 1, 2 or 3.
+
+`ocHeadlights` ("Night: Headlights", 0 to 1.5, default 1, `kept=true`; 0 is Viewpoint's own headlights) scales the light
+of `lib/oc_headlights.glsl`. It is read in two places that must agree: Viewpoint's surface passes (through the Java
+part) and `ocHeadlightsOpen` in `oc_grade.frag`, which tells the night how much of a pixel's light is the headlights'.
+Without the Java part it does nothing.
 
 `ocFog` ("World: Fog density", 0.5 to 1.5, default 1, `kept=true`) is read in two places. `lib/distance.glsl`
 (`ocFogSlider`) multiplies the optical depth of the game's fog and of the mist by it in Viewpoint's own passes: only in

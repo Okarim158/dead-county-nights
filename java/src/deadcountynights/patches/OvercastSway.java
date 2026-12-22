@@ -13,6 +13,7 @@ import me.zed_0xff.zombie_buddy.Patch;
  * (wind and characters) and plant cards ocPlantPush(...) (characters only: Viewpoint 0.1.7 sways them in the wind).
  * Viewpoint's lib/plant.glsl, read for this pack, gets one line changed the same way: a fixed sway pace for plant cards
  * and trees (see OvercastSwayLogic.PLANT_TO).
+ * The same hook hands lib/spots.glsl to HeadlightsLogic (stronger low beams for cars).
  * Nothing of Viewpoint's is copied. If an anchor is missing (a Viewpoint update changed the file) or the active pack
  * has no lib/oc_wave.glsl, the source is left as it is and the console says so once.
  *

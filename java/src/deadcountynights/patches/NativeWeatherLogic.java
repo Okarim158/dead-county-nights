@@ -32,6 +32,9 @@ import java.lang.reflect.Method;
  * over the sky from strike to strike. The pack lights the whole sky and world with the flash instead (uOcWeather.w, True
  * Weathers' uTWFlash, which does not read this field). Weather.snapshot writes the field again every frame, so nothing
  * else of Viewpoint's lightning changes. This is the only place where the pack changes how Viewpoint draws its clouds.
+ *
+ * Every field and method of Viewpoint or the game looked up here by reflection is also listed in
+ * ViewpointHooks.REFLECTED, which looks for them before the patches go on: change both together.
  */
 public final class NativeWeatherLogic {
     /** Seconds the storm and blizzard values take to follow the weather, and to fade after the last lightning. */

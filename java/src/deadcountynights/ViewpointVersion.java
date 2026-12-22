@@ -8,49 +8,89 @@ import java.util.Properties;
 import me.zed_0xff.zombie_buddy.PatchEngine;
 
 /**
- * Applies this mod's Viewpoint patches only for Viewpoint versions this release was tested with.
+ * Applies this mod's Viewpoint patches when Viewpoint is a version this release was tested with, or when everything the
+ * patches hook into is unchanged.
  *
  * The patches change Viewpoint's own classes (shader source as it is read, uniforms when a program is used, the
  * character snapshot, tile meshes, the frame's weather below ground, the copy for frame generation) and, while
- * Viewpoint builds a frame's atmosphere below ground, the fog it reads from the game, so they are pinned to known
- * Viewpoint builds, as Viewpoint's authors ask of add-ons. With any other version (or when the version can't be read) no patch is applied and the console says so;
- * the shader pack itself is installed and works either way, with the fallbacks written into its shaders.
+ * Viewpoint builds a frame's atmosphere below ground, the fog it reads from the game.
+ * <ul>
+ *   <li>A version listed in {@link #TESTED} was tried in the game: the patches go on.</li>
+ *   <li>Any other version (a later hotfix, or one whose number can't be read) is looked over by {@link ViewpointHooks}:
+ *       the class and method every patch aims at, the fields and methods the patches' code looks up in Viewpoint, and
+ *       the shader lines the plant sway extends. When all of them are there as this release expects, the patches go
+ *       on. When Viewpoint changed one of them, none is applied and the console names what changed.</li>
+ * </ul>
+ * It is all of the patches or none: they are not independent. OvercastWind hands the other patches' values to the
+ * shaders and tells the grade pass to leave the screen effects to FrameGenOverlay, the sway that OvercastSway adds needs
+ * OvercastWind's uniforms and BushFoliage's normals, and UndergroundAir opens a window in one patched method that it
+ * closes in another. A part of them would be a picture nobody has seen.
+ *
+ * The shader pack itself is installed and works either way, with the fallbacks written into its shaders.
  *
  * The version is the one Viewpoint's jar was built as: {@code version=} in {@code /viewpoint/build.properties} inside
  * Viewpoint.jar (what Viewpoint itself reports as its build). If that file can't be read, the {@code modversion} of
  * Viewpoint's mod.info, as the game read it, is used instead.
  */
 public final class ViewpointVersion {
-    /** Viewpoint versions the patches were tested with, one number per part (major, minor, patch, build). The only
-     *  list to change for a new Viewpoint release. */
-    static final int[][] TESTED = {{0, 1, 7}, {0, 1, 7, 1}};
+    /** Viewpoint versions the patches were tried with in the game, one number per part (major, minor, patch, build).
+     *  A version missing here still gets the patches while nothing they hook into has changed; add it after a test in
+     *  the game. */
+    static final int[][] TESTED = {{0, 1, 7}, {0, 1, 7, 1}, {0, 1, 7, 2}};
     static final String PATCHES = "deadcountynights.patches";
     /** Game classes the patches change that the game has already loaded when they go on (see
      *  {@link #describeLoadedTargets}). */
     static final String[] LOADED_TARGETS = {"zombie.iso.weather.ClimateManager"};
     static final String LOG = Main.LOG;
+    static final String ON = "patches on (plant sway, wind, shader values, no weather fog or weather light below ground,"
+            + " screen effects with frame generation)";
+    static final String OFF = "plant sway and the values the shaders get from the game stay off (the shader pack still"
+            + " works)";
+    /** How many changed places one console line names (the rest is a count). */
+    static final int NAMED = 12;
 
     private ViewpointVersion() {
     }
 
     public static void applyPatches() {
         String version = read();
-        if (version == null) {
-            System.out.println(LOG + "Viewpoint's version could not be read: plant sway and the values the shaders get"
-                    + " from the game stay off (the shader pack still works)");
-            return;
-        }
-        if (!tested(version)) {
-            System.out.println(LOG + "Viewpoint " + version + " is not a version this release was tested with ("
-                    + testedList() + "): plant sway and the values the shaders get from the game stay off"
-                    + " (the shader pack still works). Look for a Dead County Nights update.");
-            return;
+        String viewpoint;
+        if (version != null && tested(version)) {
+            viewpoint = "Viewpoint " + version;
+        } else {
+            String untested = version == null ? "Viewpoint's version could not be read"
+                    : "Viewpoint " + version + " is not a tested version (tested: " + testedList() + ")";
+            ViewpointHooks.Result hooks;
+            try {
+                hooks = ViewpointHooks.check();
+            } catch (Throwable t) {
+                System.out.println(LOG + untested + ", and what the patches hook into could not be looked over (" + t
+                        + "): " + OFF + ". Look for a Dead County Nights update.");
+                return;
+            }
+            if (!hooks.outside().isEmpty()) {
+                System.out.println(LOG + "not as this release expects, in the game or another mod: "
+                        + named(hooks.outside()) + ". The part of the patches that needs it stays off.");
+            }
+            if (!hooks.changed().isEmpty()) {
+                System.out.println(LOG + untested + ", and it changed what the patches hook into: " + OFF
+                        + ". Missing or changed: " + named(hooks.changed()) + ". Look for a Dead County Nights update.");
+                return;
+            }
+            viewpoint = untested + ", but everything the patches hook into is unchanged (" + hooks.patches()
+                    + " patches, " + hooks.places() + " places looked over)";
         }
         describeLoadedTargets();
         // the same call ZombieBuddy makes for the package named in mod.info (null: its default class loader)
         PatchEngine.applyPatches(PATCHES, null);
-        System.out.println(LOG + "Viewpoint " + version + ": patches on (plant sway, wind, shader values, no weather fog or"
-                + " weather light below ground, screen effects with frame generation)");
+        System.out.println(LOG + viewpoint + ": " + ON);
+    }
+
+    static String named(java.util.List<String> places) {
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < places.size() && i < NAMED; i++) s.append(i > 0 ? "; " : "").append(places.get(i));
+        if (places.size() > NAMED) s.append("; and ").append(places.size() - NAMED).append(" more");
+        return s.toString();
     }
 
     /**

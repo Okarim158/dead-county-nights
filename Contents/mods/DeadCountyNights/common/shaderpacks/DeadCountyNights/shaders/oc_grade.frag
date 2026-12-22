@@ -50,6 +50,7 @@ uniform int uOcFireCount;
 // character, not from the camera (in isometric view the camera is far away); set by this mod's Java part (OvercastWind),
 // without it measured from the camera
 uniform vec4 uOcPlayer;
+#define OC_PLAYER_UNIFORM             // (lib/oc_headlights.glsl then does not declare it again)
 // mains power round the player, 0..1 (this mod's Java part; 0 without it): 1 among houses while the grid is up, 0 once
 // it is off and in a forest or a field far from houses, where nothing is lit by the grid (smoothly in between)
 uniform float uOcGridPower;
@@ -236,6 +237,7 @@ float ocThickFog(float rain) {
 #if defined(OC_DEBUG) || defined(OC_NIGHT2)
 // the light on a pixel in the units of the game's light grid (mask views 28-35; the night of OC_NIGHT2)
 #include "lib/oc_light.glsl"
+#include "lib/oc_headlights.glsl"
 #endif
 #ifdef OC_NIGHT2
 #if OC_NIGHT2 >= 2
@@ -380,6 +382,7 @@ uniform int uOcSpotCount;
 
 // lowBeam of Viewpoint's lib/spots.glsl: l is the unit direction from the lamp to the point. A hot spot a little right
 // of and under the axis, a wide spill, and above the axis the low beam's cut-off down to 3 %.
+// (the light this pack adds to it, lib/oc_headlights.glsl, is summed next to it in ocHeadlightsOpen)
 float ocLowBeam(vec3 axis, vec3 up, float cone, float wear, vec3 l) {
     float along = dot(l, axis);
     if (along <= 0.05) return 0.0;
@@ -427,19 +430,21 @@ float ocHeadlightsOpen(vec3 pos, float open) {
         float dist = length(d), reach = t0.w;
         if (reach <= 0.0 || dist >= reach) continue;
         vec3 l = d / max(dist, 1.0e-4);
-        float beam;
+        float beam, extra = 0.0;
         if (kind == OC_SPOT_LOW_BEAM) {
             vec4 t3 = uSpots[at + 3];
+            // (up to 1.3 of it on the ground: ocHeadlightFacing)
+            extra = (1.0 + OC_HEAD_LIFT) * ocHeadlightExtra(t1.xyz, t3.xyz, uSpots[at + 5].y, reach, l, dist, pos);
             beam = ocLowBeam(t1.xyz, t3.xyz, t3.w, uSpots[at + 5].y, l);
         } else {
             beam = smoothstep(-0.3, 0.6, dot(l, t1.xyz));                      // rearBeam
         }
-        if (beam <= 0.0) continue;
+        if (beam + extra <= 0.0) continue;
         float x = dist / reach, window = clamp(1.0 - x * x * x * x, 0.0, 1.0);
         float falloff = window * window / (dist * dist + 0.25);                // spotFalloff, not a torch
         float nose = smoothstep(0.1, 0.6, dot(d, t1.xyz))                      // spotNose (d is not normalised there)
             * (uSpots[at + 5].w > 0.5 ? smoothstep(0.0, 0.1, open) : 1.0);
-        sum += dot(max(uSpots[at + 2].rgb, 0.0), LUMA) * beam * falloff * nose;
+        sum += dot(max(uSpots[at + 2].rgb, 0.0), LUMA) * (beam * falloff + extra) * nose;
     }
     return sum;
 }
@@ -1317,6 +1322,8 @@ void main() {
     // the lamps' and the headlights' part of it alone (the moon's cut in 7g leaves these out, not all local light: a
     // moon shaft is "the rest" of the accounting too, and with the night full the cut switched itself off)
     float lampOnly = 0.0;
+    // the share of the cars' headlights known from their records (0 by day and where no low beam reaches)
+    float headLit = 0.0;
 #endif
 #ifdef OC_NIGHT2_EYE
     // how far Viewpoint's exposure is below a lamp-free night frame's (1 by day and at dusk, by the game's clock, and
@@ -1611,6 +1618,7 @@ void main() {
                 float spotP = clamp(splitN.x - 0.8 * (accP.z + accP.w) / accW, 0.0, max(spotN, 0.0))
                             * (1.0 - smoothstep(OC_SPOT_NEAR, OC_SPOT_FAR, distEye));
                 lampN = (splitN.z + spotP * restW) / max(splitN.x, faintN);
+                headLit = spotP * restW / max(splitN.x, faintN) * (1.0 - skyK);
                 accN *= mix(1.0, min(splitN.x / faintN, 1.0), OC_ROOM_FAINT_SQ * pixIn * (1.0 - underP));
 #ifdef OC_NIGHT2_EYE
                 nonSkyN = (splitN.z + splitN.w) / max(splitN.x, 0.25 * skyL + 0.01);
@@ -3263,6 +3271,9 @@ void main() {
         if (wetL > 0.001) {
             float Lw = dot(c, LUMA);
             float lampW = max(lampLit, smoothstep(0.15, 0.5, Lw))
+#ifdef OC_NIGHT2
+                        * (1.0 - headLit * clamp(ocHeadlightOption() * uOcHeadlights, 0.0, 1.0))   // (not a car's low beams: in rain they are needed most)
+#endif
                         * (1.0 - flashAhead * (1.0 - smoothstep(OC_FLASH_NEAR, OC_FLASH_FAR, distEye)));
             c *= 1.0 - wetL * lampW;
         }
@@ -3504,6 +3515,9 @@ void main() {
     //     The values below were set in the game (Base.Torch, new moon, a dry road and a room with striped wallpaper,
     //     the flashlight switched on after the eye had got used to the dark): a wall 1 / 2 / 3 m away comes out at
     //     about 0.87 / 0.87 / 0.84 of white with its darker stripes at 0.86 / 0.80 / 0.79, the road at about 0.84.
+    //     In first person the light fills far more of the picture, and with it the zone where only the red channel of a
+    //     warm surface is clipped: too dim for this step by its brightness, it came out a glaring orange (a tiled floor
+    //     253/138/78, in third person 211/160/116). There the step goes by the brightest channel (OC_FLASH_BURN_FP).
     //     Every number is a developer's switch: "#define NAME value" right after #version wins.
 #ifndef OC_FLASH_BURN_TOP_NEAR
 #define OC_FLASH_BURN_TOP_NEAR 1.13      // the top level at D_NEAR and closer (a striped wall: about 0.87 of white)
@@ -3592,10 +3606,16 @@ void main() {
 #ifndef OC_FLASH_BURN_SPOT_HI
 #define OC_FLASH_BURN_SPOT_HI 0.02
 #endif
+#ifndef OC_FLASH_BURN_FP
+#define OC_FLASH_BURN_FP 0.8             // first person: a pixel with one clipped channel counts as burnt out by this share
+#endif
     if (uOcFlashlight > 0.5 && z < 1.0 && skyK < 0.5) {
         float LvpB = dot(srcVP, LUMA);
         float inB = max(pixIn, underP), outB = 0.0;
         bool hasPB = uOcPlayer.w > 0.5;
+        // (first person: the camera stands over the player's feet)
+        if (hasPB) LvpB = mix(LvpB, max(srcVP.r, max(srcVP.g, srcVP.b)),
+                              OC_FLASH_BURN_FP * (1.0 - smoothstep(0.4, 0.7, length(scenePos(vec2(0.5), 0.0).xz - uOcPlayer.xz))));
         vec3 posB = scenePos(vUv, z);
         float distB = hasPB ? length(posB - uOcPlayer.xyz - vec3(0.0, OC_FLASH_BURN_HAND, 0.0)) : OC_FLASH_BURN_D_FAR;
         float seenB = smoothstep(min(OC_FLASH_BURN_RIM_LO, OC_FLASH_BURN_LO), OC_FLASH_BURN_LO, LvpB);

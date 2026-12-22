@@ -13,7 +13,9 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Map;
 
-/** The work behind OvercastWind (the patch code is pasted into Viewpoint's class, so it only calls public methods here). */
+/** The work behind OvercastWind (the patch code is pasted into Viewpoint's class, so it only calls public methods here).
+ *  Every field and method of Viewpoint or the game looked up here by reflection is also listed in
+ *  ViewpointHooks.REFLECTED, which looks for them before the patches go on: change both together. */
 public final class OvercastWindLogic {
     static final String TIME = "uOcTime", WIND = "uOcWind", MOVERS = "uOcMovers", TRAILS = "uOcTrails", MOVER_COUNT = "uOcMoverCount";
     /** Lit torches for oc_grade (as many as its uOcFires): scene position of the hand and the light's reach. The torch
@@ -145,6 +147,7 @@ public final class OvercastWindLogic {
             if (!powerFailed && (Boolean) has.invoke(program, GRID_POWER)) set1.invoke(program, GRID_POWER, gridPower);
             if (!flashFailed && (Boolean) has.invoke(program, FLASHLIGHT)) set1.invoke(program, FLASHLIGHT, flashlight);
             if ((Boolean) has.invoke(program, SPOT_COUNT)) setSpotCount(program);
+            if ((Boolean) has.invoke(program, HeadlightsLogic.UNIFORM)) set1.invoke(program, HeadlightsLogic.UNIFORM, HeadlightsLogic.strength);
             if ((Boolean) has.invoke(program, WEATHER))
                 set4.invoke(program, WEATHER, NativeWeatherLogic.storm, NativeWeatherLogic.blizzard, NativeWeatherLogic.front, NativeWeatherLogic.flash);
             if ((Boolean) has.invoke(program, CITY)) set4.invoke(program, CITY, CityGlowLogic.dirX, CityGlowLogic.dirZ, CityGlowLogic.width, CityGlowLogic.strength);

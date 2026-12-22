@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package deadcountynights.patches;
 
-/** The work behind BushFoliage (the patch code is pasted into Viewpoint's class, so it only calls public methods here). */
+/** The work behind BushFoliage (the patch code is pasted into Viewpoint's class, so it only calls public methods here).
+ *  Every field and method of Viewpoint or the game looked up here by reflection is also listed in
+ *  ViewpointHooks.REFLECTED, which looks for them before the patches go on: change both together. */
 public final class BushFoliageLogic {
     /** Tile name prefixes of bushes and hedges whose meshes get foliage normals. */
     static final String[] BUSHES = {"vegetation_ornamental_01", "f_bushes_"};

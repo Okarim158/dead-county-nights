@@ -6,7 +6,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /** The work behind UndergroundAir (the patch code is pasted into Viewpoint's and the game's classes, so it only calls
- *  public methods here). */
+ *  public methods here).
+ *  Every field and method of Viewpoint or the game looked up here by reflection is also listed in
+ *  ViewpointHooks.REFLECTED, which looks for them before the patches go on: change both together. */
 public final class UndergroundAirLogic {
     /** Height of one storey in Viewpoint's scene (the pack's LEVEL_H). */
     static final float LEVEL_H = 2.4494897f;
@@ -74,6 +76,11 @@ public final class UndergroundAirLogic {
 
     /** At the start of Daylight.prepare, right after Atmosphere.apply: the window ends; mist and fog distance. */
     public static void apply(Object scene) {
+        clearBelow(scene);
+        HeadlightsLogic.weather(scene);
+    }
+
+    static void clearBelow(Object scene) {
         building = null;
         if (failed || scene == null) return;
         try {

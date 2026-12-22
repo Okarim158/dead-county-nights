@@ -48,6 +48,9 @@ import org.lwjgl.opengl.GL33;
  *
  * Any failure (a Viewpoint version with other fields, a GL error while building the pass) turns this off for the
  * session: the uniform then says y = 0 and the shader draws vignette and grain itself, as without frame generation.
+ *
+ * Every field and method of Viewpoint or the game looked up here by reflection is also listed in
+ * ViewpointHooks.REFLECTED, which looks for them before the patches go on: change both together.
  */
 public final class FrameGenOverlayLogic {
     static final String UNIFORM = "uOcFrameGen";
